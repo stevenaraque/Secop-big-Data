@@ -17,6 +17,7 @@ import ProfilerDual from "./ProfilerDual.jsx";
 import DataTableSECOP from "./DataTableSECOP.jsx";
 import StatusMark from "../components/StatusMark.jsx";
 import Enlace from "../components/Enlace.jsx";
+import DashboardSidebar, { DASHBOARD_NAV_GROUPS } from "../components/DashboardSidebar.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import LazySection from "../components/LazySection.jsx";
 import ErrorBoundary from "../components/ErrorBoundary.jsx";
@@ -115,6 +116,9 @@ async function fetchSerie(depto, token) {
 export default function DashboardModern({ token }) {
   const [depto, setDepto] = useState("Boyacá");
   const [exportando, setExportando] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState("resumen");
   const heroRef = useRef(null);
   const reduce = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   // Para la píldora del CTA: clara sobre tarjeta oscura y viceversa
@@ -162,13 +166,59 @@ export default function DashboardModern({ token }) {
     valor: Number(s.suma ?? 0),
   }));
 
+  // Scrollspy: marca la sección activa según el scroll
+  useEffect(() => {
+    const ids = ["resumen", "profiler", "mapa", "top", "contratos", "banderas", "predominio", "entidades", "grafo", "umbrales", "actualizacion"];
+    const els = ids.map((id) => document.getElementById(id)).filter(Boolean);
+    if (!els.length) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => {
+          if (e.isIntersecting) setActiveSection(e.target.id);
+        });
+      },
+      { rootMargin: "-40% 0px -55% 0px", threshold: 0 }
+    );
+    els.forEach((el) => obs.observe(el));
+    return () => obs.disconnect();
+  }, []);
+
+  const handleSidebarNavigate = (item) => {
+    if (item.key === "exportar") {
+      // scroll a contratos y disparar export? solo scroll
+      document.getElementById("contratos")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      document.getElementById(item.key)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    setActiveSection(item.key);
+    setMobileSidebarOpen(false);
+  };
+
   return (
     <div className="relative isolate min-h-[100dvh] text-zinc-900 dark:text-white antialiased selection:bg-emerald-500/30 transition-colors duration-300" style={{ fontFamily: "Geist, system-ui, sans-serif" }}>
+      <div className="flex min-h-[100dvh]">
+        <DashboardSidebar
+          active={activeSection}
+          onNavigate={handleSidebarNavigate}
+          collapsed={sidebarCollapsed}
+          onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+        />
+        <div className="flex-1 min-w-0 flex flex-col">
       {/* Fondo + Toaster viven en App (layout persistente) */}
 
-      {/* Navbar gemelo al de /app (radar manda): mismo shell glass h-64, logo w-8 mono, pills chicas. z-20 para quedar sobre Leaflet. */}
+      {/* Topbar */}
       <header className="sticky top-0 z-20 glass-card border-x-0 border-t-0">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 min-h-[64px] py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            className="md:hidden w-9 h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-700 grid place-items-center text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            aria-label="Abrir menú"
+          >
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></svg>
+          </button>
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 shrink-0 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 grid place-items-center text-[11px] font-mono">SI</div>
             <div className="min-w-0">
@@ -196,7 +246,7 @@ export default function DashboardModern({ token }) {
       </header>
 
       <main id="contenido" className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8 w-full min-w-0" role="main" tabIndex={-1}>
-        <section ref={heroRef} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 min-w-0">
+        <section id="resumen" ref={heroRef} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 min-w-0 scroll-mt-24">
           <div className="lg:col-span-8 rounded-[24px] sm:rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 sm:p-8 md:p-10 overflow-hidden relative min-w-0">
             <motion.div aria-hidden="true" className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-emerald-500/20 to-sky-500/20 rounded-full blur-3xl pointer-events-none" animate={reduce ? undefined : { scale: [1, 1.1, 1], opacity: [0.7, 1, 0.7] }} transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }} />
             <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-500 dark:text-zinc-400 font-medium flex items-center gap-2">
@@ -249,9 +299,11 @@ export default function DashboardModern({ token }) {
         </section>
 
         {/* Profiler diferido: mide al acercarse (2 queries pesadas menos al abrir) */}
+        <div id="profiler" className="scroll-mt-24">
         <LazySection minHeight={140} label="Cargando profiler">
           <ErrorBoundary nombre="Profiler"><ProfilerDual token={token} depto={depto} /></ErrorBoundary>
         </LazySection>
+        </div>
 
         <motion.section whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut" }} className="rounded-[24px] bg-white border border-zinc-200 dark:bg-gradient-to-r dark:from-zinc-900 dark:via-black dark:to-zinc-900 dark:border-white/10 p-[1px]">
           <div className="rounded-[23px] glass-card p-6 flex flex-wrap items-center justify-between gap-4">
@@ -275,7 +327,7 @@ export default function DashboardModern({ token }) {
               </Suspense>
             </div>
           </motion.div>
-          <motion.div whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut", delay: 0.08 }} className="rounded-[24px] glass-card p-4 sm:p-6 min-w-0">
+          <motion.div id="top" whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut", delay: 0.08 }} className="rounded-[24px] glass-card p-4 sm:p-6 min-w-0 scroll-mt-24">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2"><ChartBar size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> Top contratistas</h3>
               <span className="text-[11px] px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-mono">GROUP BY en BD</span>
@@ -293,7 +345,7 @@ export default function DashboardModern({ token }) {
           </motion.div>
         </section>
 
-        <section className="space-y-4 min-w-0">
+        <section id="contratos" className="space-y-4 min-w-0 scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold tracking-tight">Contratos · DataTable 100 FPS</h2>
             <motion.button
@@ -349,30 +401,44 @@ export default function DashboardModern({ token }) {
         {/* Bajo el fold: cada sección pide su API al hacer scroll, no al abrir.
             Antes eran ~12 queries a la vez contra runserver (1 hilo). */}
         <section className="grid grid-cols-1 gap-4 sm:gap-6 min-w-0">
+          <div id="banderas" className="scroll-mt-24">
           <LazySection minHeight={480} label="Cargando banderas">
             <ErrorBoundary nombre="Banderas"><Banderas token={token} depto={depto} /></ErrorBoundary>
           </LazySection>
+          </div>
+          <div id="predominio" className="scroll-mt-24">
           <LazySection minHeight={480} label="Cargando predominio">
             <ErrorBoundary nombre="Predominio"><PredominioDirecta token={token} depto={depto} /></ErrorBoundary>
           </LazySection>
+          </div>
+          <div id="umbrales" className="scroll-mt-24">
           <LazySection minHeight={160} label="Cargando umbrales">
             <ErrorBoundary nombre="Umbrales"><Umbrales token={token} /></ErrorBoundary>
           </LazySection>
+          </div>
+          <div id="actualizacion" className="scroll-mt-24">
           <LazySection minHeight={220} label="Cargando actualización">
             <ErrorBoundary nombre="Actualización"><ActualizacionMasiva token={token} /></ErrorBoundary>
           </LazySection>
+          </div>
+          <div id="entidades" className="scroll-mt-24">
           <LazySection minHeight={200} label="Cargando entidades">
             <ErrorBoundary nombre="Entidades"><Entidades token={token} /></ErrorBoundary>
           </LazySection>
+          </div>
+          <div id="grafo" className="scroll-mt-24">
           <LazySection minHeight={520} label="Cargando grafo">
               <Suspense fallback={<p className="text-xs text-zinc-500 dark:text-zinc-400">Cargando grafo…</p>}>
                 <ErrorBoundary nombre="Grafo"><Grafo token={token} depto={depto} /></ErrorBoundary>
               </Suspense>
           </LazySection>
+          </div>
         </section>
 
         <p className="text-[11px] text-zinc-500 dark:text-white/60 border-t border-zinc-200 dark:border-white/10 pt-4">Sincronizado: Query cache 5min + 50 nodos + animejs transform/opacity → 100 FPS • Freemium 2 en 1 • 95 cols • {totalCorto ? `${totalCorto} sin estallar` : "agregados, no filas"}</p>
       </main>
+        </div>
+      </div>
     </div>
   );
 }
