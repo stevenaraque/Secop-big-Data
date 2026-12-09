@@ -61,6 +61,7 @@
  * @typedef {Object} ResumenContratos
  * @property {number} total
  * @property {number|string} suma_valor
+ * @property {number|string} [promedio_valor]
  */
 
 /**

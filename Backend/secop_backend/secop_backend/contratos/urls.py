@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import VistaIniciarCarga, VistaEstadoCarga, VistaResumenOptimizado, VistaResumenNaive, VistaListarCargas, VistaTopContratistasOptimizado, VistaTopContratistasNaive, VistaListaContratos, VistaDetalleContrato, VistaSerieMensualOptimizado, VistaMapaDirectaOptimizado, VistaBuscar, VistaBanderasConcentracion, VistaPredominioDirecta, VistaListarUmbrales, VistaActualizarUmbral, VistaListaEntidades, VistaEstadisticasEntidad, VistaGrafoRed, VistaExportarContratos, VistaActualizarPeriodica, VistaUltimaActualizacion, VistaConfigActualizacion, VistaCrearBackup, VistaListarBackups, VistaDescargarBackup, VistaRadarListaCrear, VistaRadarDetalle, VistaMisOportunidades, VistaOportunidadActualizar
+from .views import VistaIniciarCarga, VistaEstadoCarga, VistaResumenOptimizado, VistaResumenNaive, VistaListarCargas, VistaTopContratistasOptimizado, VistaTopContratistasNaive, VistaListaContratos, VistaDetalleContrato, VistaSerieMensualOptimizado, VistaMapaDirectaOptimizado, VistaBuscar, VistaBanderasConcentracion, VistaPredominioDirecta, VistaListarUmbrales, VistaActualizarUmbral, VistaListaEntidades, VistaEstadisticasEntidad, VistaGrafoRed, VistaExportarContratos, VistaActualizarPeriodica, VistaUltimaActualizacion, VistaConfigActualizacion, VistaCrearBackup, VistaListarBackups, VistaDescargarBackup, VistaRadarListaCrear, VistaRadarDetalle, VistaMisOportunidades, VistaOportunidadActualizar, VistaPorModalidad, VistaActividadDiaria
 
 urlpatterns = [
     path("cargar/", VistaIniciarCarga.as_view(), name="iniciar_carga"),
@@ -13,6 +13,8 @@ urlpatterns = [
     path("contratos/<str:id_contrato>/", VistaDetalleContrato.as_view(), name="detalle_contrato"),
     path("optimized/serie-mensual/", VistaSerieMensualOptimizado.as_view(), name="serie_mensual"),
     path("optimized/mapa-directa/", VistaMapaDirectaOptimizado.as_view(), name="mapa_directa"),
+    path("optimized/por-modalidad/", VistaPorModalidad.as_view(), name="por_modalidad"),
+    path("optimized/actividad-diaria/", VistaActividadDiaria.as_view(), name="actividad_diaria"),
     path("buscar/", VistaBuscar.as_view(), name="buscar"),
     path("banderas-concentracion/", VistaBanderasConcentracion.as_view(), name="banderas_concentracion"),
     path("predominio-directa/", VistaPredominioDirecta.as_view(), name="predominio_directa"),

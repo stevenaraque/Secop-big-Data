@@ -364,6 +364,29 @@ class VistaMapaDirectaOptimizado(APIView):
         return Response ({"mapa": datos})
 
 
+class VistaPorModalidad(APIView):
+    # Público: distribución por modalidad para el donut del observatorio.
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = []
+
+    def get(self, request):
+        datos = servicio_contratos.por_modalidad(depto=request.query_params.get("depto"))
+        return Response({"filtro": request.query_params.get("depto") or "todos", "modalidades": datos})
+
+
+class VistaActividadDiaria(APIView):
+    # Público: contratos firmados por día (calendario heatmap), ventana máxima 2 años.
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = []
+
+    def get(self, request):
+        dias, err = _parse_int_query_param(request.query_params.get("dias", 365), 365, 7, 730, field_name="dias")
+        if err:
+            return err
+        datos = servicio_contratos.actividad_diaria(depto=request.query_params.get("depto"), dias=dias)
+        return Response({"filtro": request.query_params.get("depto") or "todos", "dias": dias, "actividad": datos})
+
+
 class VistaBuscar(APIView):
     permission_classes = [permissions.AllowAny]
     throttle_classes = [ScopedRateThrottle]

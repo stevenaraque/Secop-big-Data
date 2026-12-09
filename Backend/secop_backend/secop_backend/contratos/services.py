@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from django.core.cache import cache
 from django.db import connection
+from django.utils import timezone
 from django.db.models import Count, Sum, Avg, Q, CharField, TextField, Transform
 
 
@@ -109,6 +112,58 @@ class ServicioContratos:
         suma = sum((c.valor_contrato or 0) for c in contratos)
         promedio = suma / total if total else 0
         return {"total": total, "suma_valor": suma, "promedio_valor": promedio}
+
+    def por_modalidad(self, depto=None, limite=8):
+        # Distribución por modalidad para el donut. GROUP BY de baja cardinalidad
+        # (~10 modalidades) sobre el subconjunto del depto; cacheado 1h porque el
+        # agregado nacional recorre varios millones de filas.
+        clave = f"por_modalidad:{self._clave(depto or 'todos')}:{limite}"
+        cacheado = cache.get(clave)
+        if cacheado is not None:
+            return cacheado
+        qs = self._filtrar_depto(self.modelo.objects.all(), depto)
+        filas = (
+            qs.values("modalidad")
+            .annotate(total=Count("id"), suma_valor=Sum("valor_contrato"))
+            .order_by("-total")
+        )
+        datos = [
+            {
+                "modalidad": f["modalidad"] or "Sin modalidad",
+                "total": f["total"],
+                "suma_valor": float(f["suma_valor"] or 0),
+            }
+            for f in filas
+        ]
+        # Cola larga agrupada: el donut no debe tener decenas de porciones.
+        if limite and len(datos) > limite:
+            cola = datos[limite:]
+            datos = datos[:limite] + [{
+                "modalidad": "Otras",
+                "total": sum(d["total"] for d in cola),
+                "suma_valor": sum(d["suma_valor"] for d in cola),
+            }]
+        cache.set(clave, datos, 3600)
+        return datos
+
+    def actividad_diaria(self, depto=None, dias=365):
+        # Calendario heatmap: contratos firmados por día en la ventana pedida.
+        # Usa idx_contrato_fecha para el rango; cacheado 1h por depto+ventana.
+        dias = max(7, min(int(dias or 365), 730))
+        clave = f"actividad_diaria:{self._clave(depto or 'todos')}:{dias}"
+        cacheado = cache.get(clave)
+        if cacheado is not None:
+            return cacheado
+        desde = timezone.localdate() - timedelta(days=dias - 1)
+        qs = self._filtrar_depto(self.modelo.objects.filter(fecha_firma__gte=desde, fecha_firma__isnull=False), depto)
+        filas = (
+            qs.values("fecha_firma")
+            .annotate(total=Count("id"))
+            .order_by("fecha_firma")
+        )
+        datos = [{"fecha": f["fecha_firma"].isoformat(), "total": f["total"]} for f in filas]
+        cache.set(clave, datos, 3600)
+        return datos
 
     def top_contratistas_optimizado(self, depto=None, limite=5):
         # V3.4: tablas preagregadas (vacías en tests → vivo como fallback).

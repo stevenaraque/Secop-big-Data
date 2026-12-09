@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, memo, lazy, Suspense } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { animate } from "animejs";
 import { motion } from "motion/react";
 import { toast } from "sonner";
@@ -13,6 +12,8 @@ import Entidades from "./Entidades.jsx";
 // P2: leaflet (149KB) + force-graph (194KB) fuera del paint inicial. Qué: lazy + Suspense.
 const MapaDirecta = lazy(() => import("./MapaDirecta.jsx"));
 const Grafo = lazy(() => import("./Grafo.jsx"));
+// recharts (~400KB) solo pinta el top de contratistas: se carga al llegar ahí.
+const TopContratistasChart = lazy(() => import("../components/TopContratistasChart.jsx"));
 import ProfilerDual from "./ProfilerDual.jsx";
 import DataTableSECOP from "./DataTableSECOP.jsx";
 import StatusMark from "../components/StatusMark.jsx";
@@ -22,7 +23,6 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 import LazySection from "../components/LazySection.jsx";
 import ErrorBoundary from "../components/ErrorBoundary.jsx";
 import ScrubChart from "../components/ScrubChart.jsx";
-import { useTheme } from "../hooks/useTheme.js";
 import { dineroCorto, dineroExacto } from "../lib/formato.js";
 import { ArrowRight, DownloadSimple as Download, X, Database, CurrencyCircleDollar, TrendUp, MapPin, ChartBar, BellRinging, Lightning, MagnifyingGlass } from "@phosphor-icons/react";
 import "../components/glass-card.css";
@@ -75,7 +75,26 @@ function EnlaceRadar({ href, children, icono, sobreOscuro }) {
   );
 }
 
-const KPICard = memo(function KPICard({ label, value, sub, delay = 0, icon: Icon, loading, title }) {  return (
+// Sparkline mínima en SVG (sin librería): tendencia de la serie mensual.
+function Sparkline({ valores, className = "" }) {
+  if (!valores || valores.length < 2) return null;
+  const w = 96;
+  const h = 32;
+  const min = Math.min(...valores);
+  const max = Math.max(...valores);
+  const rango = max - min || 1;
+  const puntos = valores
+    .map((v, i) => `${(i / (valores.length - 1)) * w},${h - 2 - ((v - min) / rango) * (h - 4)}`)
+    .join(" ");
+  const sube = valores[valores.length - 1] >= valores[0];
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className={className} preserveAspectRatio="none" aria-hidden="true">
+      <polyline points={puntos} fill="none" stroke={sube ? "#10b981" : "#f43f5e"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+const KPICard = memo(function KPICard({ label, value, sub, delay = 0, icon: Icon, loading, title, spark, delta }) {  return (
     <motion.div initial={{ opacity: 0, y: 14 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: "-40px" }} transition={{ type: "spring", stiffness: 110, damping: 20, delay: delay * 0.001 }} whileHover={{ y: -2 }} className="group relative rounded-[24px] glass-card p-6 overflow-hidden transition-shadow duration-300 hover:shadow-[0_16px_48px_rgba(16,185,129,0.14)]" style={{ contain: "layout paint" }}>
       <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/[0.04] via-transparent to-sky-500/[0.04] opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
       <div className="absolute -top-12 -right-12 w-24 h-24 bg-gradient-to-br from-emerald-500/10 to-sky-500/10 rounded-full blur-2xl" />
@@ -92,9 +111,17 @@ const KPICard = memo(function KPICard({ label, value, sub, delay = 0, icon: Icon
       ) : (
         <motion.p key={String(value)} title={title} initial={{ opacity: 0.4, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: "easeOut" }} className="text-3xl sm:text-4xl tracking-tighter font-bold mt-2 tabular-nums relative text-zinc-900 dark:text-white break-words leading-[1.05] min-w-0" style={{ fontVariantNumeric: "tabular-nums", letterSpacing: "-0.03em", overflowWrap: "anywhere" }}>{value}</motion.p>
       )}
-      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-2 flex items-center gap-1.5 relative">
-        <StatusMark status="done" size={14} /> {sub}
-      </p>
+      <div className="mt-2 flex items-end justify-between gap-3 relative">
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0">
+          <StatusMark status="done" size={14} /> {sub}
+          {delta && (
+            <span className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${delta.sube ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-rose-500/10 text-rose-700 dark:text-rose-300"}`} title="Variación del último mes de la serie mensual">
+              {delta.sube ? "↑" : "↓"} {Math.abs(delta.pct).toFixed(1)}% <span className="font-normal opacity-70">vs mes ant.</span>
+            </span>
+          )}
+        </p>
+        {spark?.length > 1 && <Sparkline valores={spark} className="h-7 w-20 shrink-0 opacity-80" />}
+      </div>
     </motion.div>
   );
 });
@@ -111,6 +138,9 @@ export default function DashboardModern() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeSection, setActiveSection] = useState(() => seccionValida(searchParams.get("seccion")) ?? "resumen");
+  // Secciones que ya entraron en pantalla: habilita sus queries (la tabla de
+  // contratos no se pide al abrir si nunca se ha hecho scroll hasta ella).
+  const [seccionesVistas, setSeccionesVistas] = useState(() => new Set());
   const activeRef = useRef(activeSection);
   const heroRef = useRef(null);
 
@@ -152,8 +182,6 @@ export default function DashboardModern() {
   }, []);
 
   const reduce = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  // Para la píldora del CTA: clara sobre tarjeta oscura y viceversa
-  const { dark } = useTheme();
   useEffect(() => {
     if (!heroRef.current || reduce) return;
     const anim = animate(heroRef.current.children, { opacity: [0, 1], translateY: [20, 0], delay: (_, i) => i * 80, duration: 700, easing: "easeOutExpo" });
@@ -173,7 +201,7 @@ export default function DashboardModern() {
   // P1: conteo nacional real desde el mapa (siempre nacional). Sin hardcodear "6M".
   const totalNacional = (mapaData?.mapa || []).reduce((a, t) => a + (Number(t.total) || 0), 0);
   const totalCorto = totalNacional ? `${(totalNacional / 1e6).toLocaleString("es-CO", { maximumFractionDigits: 1 })}M` : null;
-  const { data: contratosPag, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto], queryFn: () => fetchContratos({ depto }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
+  const { data: contratosPag, isLoading: cargandoTabla, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto], queryFn: () => fetchContratos({ depto }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData, enabled: seccionesVistas.has("contratos") });
   const rows = contratosPag?.results ?? [];
 
   // Serie mensual para el scrub: una sola serie manda (valor, cambio, %)
@@ -182,6 +210,13 @@ export default function DashboardModern() {
     label: String(s.mes ?? "").slice(0, 7),
     valor: Number(s.suma ?? 0),
   }));
+  // Tendencia real del último tramo de la serie (el backend no expone deltas precalculados).
+  const valoresSerie = serieMensual.map((s) => s.valor);
+  const ultimoValor = valoresSerie.at(-1);
+  const penultimoValor = valoresSerie.at(-2);
+  const deltaSerie = ultimoValor != null && penultimoValor > 0
+    ? { pct: ((ultimoValor - penultimoValor) / penultimoValor) * 100, sube: ultimoValor >= penultimoValor }
+    : null;
 
   // Scrollspy: marca la sección activa según el scroll
   useEffect(() => {
@@ -193,6 +228,7 @@ export default function DashboardModern() {
         entries.forEach((e) => {
           if (!e.isIntersecting) return;
           const id = e.target.id;
+          setSeccionesVistas((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
           activeRef.current = id;
           setActiveSection(id);
           // replace: el scrollspy no debe llenar el historial del navegador.
@@ -277,7 +313,7 @@ export default function DashboardModern() {
       <main id="contenido" className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8 w-full min-w-0" role="main" tabIndex={-1}>
         <section id="resumen" ref={heroRef} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 min-w-0 scroll-mt-24">
           <div className="lg:col-span-8 rounded-[24px] sm:rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 sm:p-8 md:p-10 overflow-hidden relative min-w-0">
-            <motion.div aria-hidden="true" className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-emerald-500/20 to-sky-500/20 rounded-full blur-3xl pointer-events-none" animate={reduce ? undefined : { scale: [1, 1.1, 1], opacity: [0.7, 1, 0.7] }} transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }} />
+            <motion.div aria-hidden="true" className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-emerald-500/20 to-sky-500/20 rounded-full blur-3xl pointer-events-none" whileInView={reduce ? undefined : { scale: [1, 1.1, 1], opacity: [0.7, 1, 0.7] }} viewport={{ amount: 0.2 }} transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }} />
             <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-500 dark:text-zinc-400 font-medium flex items-center gap-2">
               <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
               Observatorio público • {depto || "Nacional"}
@@ -300,7 +336,7 @@ export default function DashboardModern() {
               <span className="px-3 py-1.5 rounded-full glass-card text-xs text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5"><ChartBar size={13} aria-hidden="true" /> {totalCorto ? `${totalCorto} filas` : "… filas"}</span>
             </div>
           </div>
-          <div className="lg:col-span-4 rounded-[32px] bg-white text-zinc-900 border border-zinc-200 dark:bg-gradient-to-br dark:from-zinc-900 dark:to-black dark:text-white dark:border-white/10 p-6 relative overflow-hidden">
+          <div className="lg:col-span-4 rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 relative overflow-hidden">
             <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/10 via-transparent to-sky-500/10" />
             <div aria-hidden="true" className="absolute left-1/2 top-[58%] -translate-x-1/2 -translate-y-1/2 w-[280px] h-[170px] bg-emerald-500/15 blur-[70px] rounded-full pointer-events-none" />
             <div className="flex items-center justify-between relative">
@@ -322,9 +358,9 @@ export default function DashboardModern() {
 
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* P1: sin resumen no se pinta 0 — "—" distingue error de cero real. */}
-          <KPICard label="Total contratos" value={resumen ? Number(resumen.total ?? 0).toLocaleString("es-CO") : "—"} sub="COUNT en BD • 100 FPS" delay={0} icon={Database} loading={cargandoResumen && !resumen} />
-          <KPICard label="Total dinero" value={resumen ? dineroCorto(resumen.suma_valor) : "—"} title={resumen ? dineroExacto(resumen.suma_valor) : undefined} sub="SUM • indexed" delay={80} icon={CurrencyCircleDollar} loading={cargandoResumen && !resumen} />
-          <KPICard label="Valor promedio" value={resumen ? dineroCorto(resumen.promedio_valor) : "—"} title={resumen ? dineroExacto(resumen.promedio_valor) : undefined} sub="AVG • 50KB" delay={160} icon={TrendUp} loading={cargandoResumen && !resumen} />
+          <KPICard label="Total contratos" value={resumen ? Number(resumen.total ?? 0).toLocaleString("es-CO") : "—"} sub="Contratos en la selección" delay={0} icon={Database} loading={cargandoResumen && !resumen} />
+          <KPICard label="Total dinero" value={resumen ? dineroCorto(resumen.suma_valor) : "—"} title={resumen ? dineroExacto(resumen.suma_valor) : undefined} sub="Valor total contratado" delay={80} icon={CurrencyCircleDollar} loading={cargandoResumen && !resumen} spark={valoresSerie.slice(-12)} delta={deltaSerie} />
+          <KPICard label="Valor promedio" value={resumen ? dineroCorto(resumen.promedio_valor) : "—"} title={resumen ? dineroExacto(resumen.promedio_valor) : undefined} sub="Promedio por contrato" delay={160} icon={TrendUp} loading={cargandoResumen && !resumen} />
         </section>
 
         {/* Profiler diferido: mide al acercarse (2 queries pesadas menos al abrir) */}
@@ -333,18 +369,6 @@ export default function DashboardModern() {
           <ErrorBoundary nombre="Profiler"><ProfilerDual depto={depto} /></ErrorBoundary>
         </LazySection>
         </div>
-
-        <motion.section whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut" }} className="rounded-[24px] bg-white border border-zinc-200 dark:bg-gradient-to-r dark:from-zinc-900 dark:via-black dark:to-zinc-900 dark:border-white/10 p-[1px]">
-          <div className="rounded-[23px] glass-card p-6 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="text-zinc-900 dark:text-white font-semibold flex items-center gap-2">
-                <StatusMark status="running" size={18} /> ¿Alertas de este tipo?
-              </h3>
-              <p className="text-zinc-500 dark:text-white/60 text-xs mt-1">Crea un Radar con 95 cols y recibe Matches + email en /app</p>
-            </div>
-            <EnlaceRadar href="/app" sobreOscuro={dark}>Crear Radar</EnlaceRadar>
-          </div>
-        </motion.section>
 
         <section id="mapa" className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 min-w-0 scroll-mt-24">
           <motion.div whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut" }} className="rounded-[24px] glass-card p-4 sm:p-6 min-w-0" style={{ contain: "layout paint" }}>
@@ -362,14 +386,9 @@ export default function DashboardModern() {
               <span className="text-[11px] px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-mono">GROUP BY en BD</span>
             </div>
             <div className="w-full min-w-0 overflow-hidden mt-2">
-            <ResponsiveContainer width="100%" height={240}>
-              <BarChart data={topData?.top || []}>
-                <XAxis dataKey="contratista_nombre" hide />
-                <YAxis tick={{ fontSize: 11 }} width={70} tickFormatter={(v) => `${(v / 1e6).toFixed(0)}M`} />
-                <Tooltip formatter={(v) => [`$${Number(v).toLocaleString("es-CO")}`, "Suma"]} contentStyle={{ borderRadius: 12, fontSize: 12 }} />
-                <Bar dataKey="suma_valor" radius={[8, 8, 0, 0]} fill="#10b981" isAnimationActive={false} />
-              </BarChart>
-            </ResponsiveContainer>
+              <Suspense fallback={<div className="h-[260px] animate-pulse rounded-xl bg-zinc-100 dark:bg-zinc-800" aria-label="Cargando gráfica" />}>
+                <TopContratistasChart datos={topData?.top || []} />
+              </Suspense>
             </div>
           </motion.div>
         </section>
@@ -412,10 +431,16 @@ export default function DashboardModern() {
               <Download size={14} aria-hidden="true" /> {exportando ? "Exportando…" : "CSV"}
             </motion.button>
           </div>
-          {errorTabla ? (
+          {!seccionesVistas.has("contratos") ? (
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Los contratos se cargan al llegar a esta sección…</p>
+          ) : errorTabla ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-2xl px-4 py-3">
               <span>No se pudo cargar</span>
               <button onClick={() => reintentarTabla()} className="h-8 rounded-full border border-red-300 dark:border-red-800 px-4 text-xs font-medium">Reintentar</button>
+            </div>
+          ) : cargandoTabla ? (
+            <div className="glass-card rounded-2xl p-6 space-y-3" aria-label="Cargando contratos">
+              {[0, 1, 2, 3].map((i) => <div key={i} className="h-8 animate-pulse rounded-lg bg-zinc-100 dark:bg-zinc-800" />)}
             </div>
           ) : rows.length === 0 ? (
             <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Sin contratos para este filtro — prueba con Todos · Nacional</p>
