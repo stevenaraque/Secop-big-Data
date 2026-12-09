@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import "../components/glass-card.css";
 
-import { API_URL as API } from "../lib/api.js"
+import { authFetch } from "../lib/api.js"
 
 // RF-26: panel ops para disparar actualizacion masiva sin duplicar.
 // Origen periodica + bulk_create ignore_conflicts por id_contrato.
-export default function ActualizacionMasiva({ token }) {
+export default function ActualizacionMasiva({ autenticado }) {
   const [limite, setLimite] = useState(50);
   const [offset, setOffset] = useState(0);
   const [depto, setDeptoFiltro] = useState("");
@@ -22,14 +22,10 @@ export default function ActualizacionMasiva({ token }) {
   const MAX_REINTENTOS_409 = 5;
 
   async function cargarUltima() {
-    if (!token) return;
+    if (!autenticado) return;
     setCargandoUltima(true);
     try {
-      const r = await fetch(`${API}/cargar/ultima-actualizacion/`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!r.ok) throw new Error("No se pudo leer ultima actualizacion.");
-      const data = await r.json();
+      const data = await authFetch("/cargar/ultima-actualizacion/");
       setUltima(data);
     } catch {
       setUltima(null);
@@ -47,14 +43,10 @@ export default function ActualizacionMasiva({ token }) {
       rechazarRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [autenticado]);
 
   async function consultarTrabajo(id) {
-    const r = await fetch(`${API}/cargar/${id}/`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!r.ok) throw new Error("No se pudo consultar el trabajo.");
-    return r.json();
+    return authFetch(`/cargar/${id}/`);
   }
 
   function detenerPolling() {
@@ -143,16 +135,18 @@ export default function ActualizacionMasiva({ token }) {
           const chunkLim = Math.min(50000, lim - i * 50000);
           const chunkOff = off + i * 50000;
           setMensaje(`Cargando bloque ${i + 1}/${chunks} (limit ${chunkLim} offset ${chunkOff})...`);
-          const r = await fetch(`${API}/cargar/actualizar-periodica/`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ limit: chunkLim, offset: chunkOff, ...(depto.trim() ? { depto: depto.trim() } : {}) }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (r.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
-          if (r.status === 403) throw new Error("Solo admin puede actualizar.");
-          if (r.status === 409) throw new Error(data.detalle || "Ya hay una actualizacion en curso — espera 1s y reintenta.");
-          if (!r.ok) throw new Error(data.detalle || `Bloque ${i + 1} fallo.`);
+          let data;
+          try {
+            data = await authFetch("/cargar/actualizar-periodica/", {
+              method: "POST",
+              body: JSON.stringify({ limit: chunkLim, offset: chunkOff, ...(depto.trim() ? { depto: depto.trim() } : {}) }),
+            });
+          } catch (e) {
+            if (e.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
+            if (e.status === 403) throw new Error("Solo admin puede actualizar.");
+            if (e.status === 409) throw new Error(e.message || "Ya hay una actualizacion en curso — espera 1s y reintenta.");
+            throw new Error(e.message || `Bloque ${i + 1} fallo.`);
+          }
           // Espera a que este bloque complete antes del siguiente (polling 1s)
           const j = await esperarTrabajo(data.id);
           totalNuevos += j.nuevos_registros ?? 0;
@@ -164,25 +158,22 @@ export default function ActualizacionMasiva({ token }) {
         return;
       }
       // Caso normal 1..50000: un solo bloque
-      const r = await fetch(`${API}/cargar/actualizar-periodica/`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          limit: lim,
-          offset: off,
-          ...(depto.trim() ? { depto: depto.trim() } : {}),
-        }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (r.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
-      if (r.status === 403)
-        throw new Error("Solo admin puede actualizar. Pide acceso admin.");
-      if (r.status === 409)
-        throw new Error(data.detalle || "Ya hay una actualizacion en curso.");
-      if (!r.ok) throw new Error(data.detalle || "No se pudo iniciar.");
+      let data;
+      try {
+        data = await authFetch("/cargar/actualizar-periodica/", {
+          method: "POST",
+          body: JSON.stringify({
+            limit: lim,
+            offset: off,
+            ...(depto.trim() ? { depto: depto.trim() } : {}),
+          }),
+        });
+      } catch (e) {
+        if (e.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
+        if (e.status === 403) throw new Error("Solo admin puede actualizar. Pide acceso admin.");
+        if (e.status === 409) throw new Error(e.message || "Ya hay una actualizacion en curso.");
+        throw new Error(e.message || "No se pudo iniciar.");
+      }
       setTrabajo({ id: data.id, estado: data.estado, nuevos: null });
       setFase("polling");
       detenerPolling();
@@ -202,7 +193,7 @@ export default function ActualizacionMasiva({ token }) {
 
   async function handleCargar500k() {
     // Carga 500k en 10 bloques de 50k con offset incremental, sin depender del state limite (evita async setState)
-    if (!token) { setFase("error"); setMensaje("Necesitas login para cargar 500k."); return; }
+    if (!autenticado) { setFase("error"); setMensaje("Necesitas login para cargar 500k."); return; }
     cancelRef.current = false;
     setFase("lanzando");
     setMensaje("Iniciando 500k (10×50k) desde offset 10000 — ~3 min, no cierres la pestaña...");
@@ -215,26 +206,28 @@ export default function ActualizacionMasiva({ token }) {
         const chunkLim = 50000;
         const chunkOff = baseOffset + i * 50000;
         setMensaje(`Bloque ${i + 1}/${totalBloques} limit ${chunkLim} offset ${chunkOff} — cargando...`);
-        const r = await fetch(`${API}/cargar/actualizar-periodica/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ limit: chunkLim, offset: chunkOff, ...(depto.trim() ? { depto: depto.trim() } : {}) }),
-        });
-        const data = await r.json().catch(() => ({}));
-        if (r.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
-        if (r.status === 403) throw new Error("Solo admin puede actualizar.");
-        if (r.status === 409) {
-          // Ya hay una carga en curso: reintentar el mismo bloque, con tope.
-          // Antes: i-- + continue sin límite → petición cada 2s para siempre.
-          reintentos409 += 1;
-          if (reintentos409 > MAX_REINTENTOS_409) {
-            throw new Error(data.detalle || "Ya hay una actualización en curso. Inténtalo más tarde.");
+        let data;
+        try {
+          data = await authFetch("/cargar/actualizar-periodica/", {
+            method: "POST",
+            body: JSON.stringify({ limit: chunkLim, offset: chunkOff, ...(depto.trim() ? { depto: depto.trim() } : {}) }),
+          });
+        } catch (e) {
+          if (e.status === 401) throw new Error("Sesion vencida. Vuelve a entrar.");
+          if (e.status === 403) throw new Error("Solo admin puede actualizar.");
+          if (e.status === 409) {
+            // Ya hay una carga en curso: reintentar el mismo bloque, con tope.
+            // Antes: i-- + continue sin límite → petición cada 2s para siempre.
+            reintentos409 += 1;
+            if (reintentos409 > MAX_REINTENTOS_409) {
+              throw new Error(e.message || "Ya hay una actualización en curso. Inténtalo más tarde.");
+            }
+            setMensaje(`Bloque ${i + 1}/${totalBloques}: en curso, reintento ${reintentos409}/${MAX_REINTENTOS_409}...`);
+            await new Promise((res) => setTimeout(res, 2000));
+            i--; continue;
           }
-          setMensaje(`Bloque ${i + 1}/${totalBloques}: en curso, reintento ${reintentos409}/${MAX_REINTENTOS_409}...`);
-          await new Promise((res) => setTimeout(res, 2000));
-          i--; continue;
+          throw new Error(e.message || `Bloque ${i + 1} fallo.`);
         }
-        if (!r.ok) throw new Error(data.detalle || `Bloque ${i + 1} fallo.`);
         reintentos409 = 0;
         // Espera completado con polling 1s
         const j = await esperarTrabajo(data.id);
@@ -279,7 +272,7 @@ export default function ActualizacionMasiva({ token }) {
         ¿Solo quieres llevarte los datos? Usa el botón CSV de la tabla de contratos (funciona sin login).
       </p>
 
-      {!token ? (
+      {!autenticado ? (
         <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-400 glass-card rounded-2xl p-4">
           Necesitas login para cargar datos. La descarga CSV de arriba está abierta a todos.
         </p>

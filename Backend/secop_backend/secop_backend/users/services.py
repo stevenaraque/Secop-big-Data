@@ -88,6 +88,7 @@ class ServicioUsuarios:
     def crear_tokens(self, usuario):
         refresh = self.generador_token.for_user(usuario)
         return {
+            "id": usuario.id,
             "access": str(refresh.access_token),
             "refresh": str(refresh),
             "nombre_usuario": usuario.username,

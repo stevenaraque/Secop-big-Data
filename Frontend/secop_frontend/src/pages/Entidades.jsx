@@ -5,24 +5,22 @@ import "../components/glass-card.css";
 
 import { authFetch } from "../lib/api.js"
 
-async function fetchEntidades(q, page, token) {
+async function fetchEntidades(q, page) {
   return authFetch("/entidades/", {
     params: { q, page },
-    token,
   })
 }
 
-async function fetchStats(nit, token) {
+async function fetchStats(nit) {
   return authFetch("/por-entidad/", {
     params: { nit },
-    token,
   })
 }
 
 const formatoCOP = (v) =>
   new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 }).format(v ?? 0)
 
-export default function Entidades({ token }) {
+export default function Entidades() {
   const [q, setQ] = useState("")
   const [page, setPage] = useState(1)
   // P1: debounce 300ms — sin esto cada letra dispara 1 request (N+1 por keystroke).
@@ -32,17 +30,15 @@ export default function Entidades({ token }) {
     return () => clearTimeout(t);
   }, [q]);
   const [selNit, setSelNit] = useState(null)
-  // P0: key incluye modo (anon/auth) + caché 5min + conserva anterior. Sin esto el login mezcla datos entre modos.
-  const modo = token ? "auth" : "anon"
   const { data, isLoading, isError, error, refetch: reintentar } = useQuery({
-    queryKey: ["entidades", qDeb, page, modo],
-    queryFn: () => fetchEntidades(qDeb, page, token),
+    queryKey: ["entidades", qDeb, page],
+    queryFn: () => fetchEntidades(qDeb, page),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   })
   const { data: stats } = useQuery({
     queryKey: ["por-entidad", selNit],
-    queryFn: () => fetchStats(selNit, token),
+    queryFn: () => fetchStats(selNit),
     enabled: !!selNit,
   })
 

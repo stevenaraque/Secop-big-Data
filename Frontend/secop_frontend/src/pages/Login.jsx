@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -44,8 +44,16 @@ export default function Login() {
   const [showPass, setShowPass] = useState(false);
   const [estado, setEstado] = useState("idle");
   const [mensaje, setMensaje] = useState("");
-  // Lectura inicial perezosa: evita setState en effect solo para leer localStorage al montar
-  const [sesionGuardada, setSesionGuardada] = useState(() => !!localStorage.getItem("access"));
+  // La sesión vive en cookies HttpOnly: solo el backend puede decir si existe.
+  const [sesionGuardada, setSesionGuardada] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    import("../lib/api.js")
+      .then(({ verificarSesion }) => verificarSesion())
+      .then((res) => { if (vivo && res.autenticado) setSesionGuardada(true); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, []);
   const nav = useNavigate();
   // Carta 2 caras: frente login, dorso registro. Gira en el sitio, sin recarga ni cambio de ruta.
   const [lado, setLado] = useState("login");
@@ -62,17 +70,20 @@ export default function Login() {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const r = await fetch(`${API}/auth/login/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ correo: correoLimpio, contrasena }), signal: ctrl.signal });
+      const r = await fetch(`${API}/auth/login/`, { credentials: "include", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ correo: correoLimpio, contrasena }), signal: ctrl.signal });
       const data = await r.json().catch(() => ({}));
       if (r.status === 429) throw new Error("Demasiados intentos. Espera un minuto e intenta de nuevo.");
       if (!r.ok) throw new Error(data.non_field_errors?.[0] || data.detalle || data.detail || data.error || "No se pudo iniciar sesión.");
-      localStorage.setItem("access", data.access);
-      localStorage.setItem("refresh", data.refresh);
+      // El backend deja los JWT en cookies HttpOnly: aquí no se guarda nada.
       nav("/app");
     } catch (err) { setEstado("error"); setMensaje(err?.name === "AbortError" ? "Tiempo de espera agotado (15s). Revisa tu conexión o el backend." : err.message); }
     finally { clearTimeout(t); }
   }
-  function usarOtraCuenta() { localStorage.removeItem("access"); localStorage.removeItem("refresh"); setSesionGuardada(false); }
+  async function usarOtraCuenta() {
+    const { doLogout } = await import("../lib/api.js");
+    await doLogout(false);
+    setSesionGuardada(false);
+  }
 
   if (sesionGuardada) {
     return (

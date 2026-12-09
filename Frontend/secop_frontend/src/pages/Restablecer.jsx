@@ -78,7 +78,7 @@ export default function Restablecer() {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const r = await fetch(`${API}/auth/restablecer/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: tokenLimpio, nueva_contrasena: nueva }), signal: ctrl.signal });
+      const r = await fetch(`${API}/auth/restablecer/`, { credentials: "include", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: tokenLimpio, nueva_contrasena: nueva }), signal: ctrl.signal });
       const data = await r.json();
       if (r.status === 429) throw new Error("Demasiados intentos. Espera un minuto e intenta de nuevo.");
       if (!r.ok) throw new Error(data.detalle || data.nueva_contrasena?.[0] || JSON.stringify(data));

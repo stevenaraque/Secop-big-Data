@@ -5,25 +5,22 @@ import "../components/glass-card.css";
 
 import { authFetch } from "../lib/api.js"
 
-async function fetchUmbrales(token) {
-  return authFetch("/umbrales/", { token })
+async function fetchUmbrales() {
+  return authFetch("/umbrales/")
 }
 
-async function saveUmbral(nombre, valor, token) {
+async function saveUmbral(nombre, valor) {
   return authFetch(`/umbrales/${encodeURIComponent(nombre)}/`, {
     method: "PUT",
-    token,
     body: JSON.stringify({ valor }),
   })
 }
 
-export default function Umbrales({ token }) {
+export default function Umbrales() {
   const qc = useQueryClient()
-  // P0: key incluye modo (anon/auth) + caché 5min + conserva anterior. Sin esto el login mezcla datos entre modos.
-  const modo = token ? "auth" : "anon"
   const { data, isLoading, isError, refetch: reintentar } = useQuery({
-    queryKey: ["umbrales", modo],
-    queryFn: () => fetchUmbrales(token),
+    queryKey: ["umbrales"],
+    queryFn: () => fetchUmbrales(),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   })
@@ -36,7 +33,7 @@ export default function Umbrales({ token }) {
     setMsg("")
     const raw = edit[nombre] ?? valorServidor;
     try {
-      await saveUmbral(nombre, Number(raw), token)
+      await saveUmbral(nombre, Number(raw))
       setMsg(`Umbral ${nombre} guardado. Aplica sin reinicio.`)
       setEdit((prev) => {
         const next = { ...prev };

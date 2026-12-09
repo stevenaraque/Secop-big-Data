@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, beforeEach, afterEach, vi } from "vitest";
 import Login from "./Login.jsx";
+import { API_URL } from "../lib/api.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const queryClient = new QueryClient();
@@ -16,9 +17,12 @@ function renderWithProviders(ui) {
   );
 }
 
+const sinSesion = () => Promise.resolve({ ok: false, status: 401, json: async () => ({}) });
+
 beforeEach(() => {
   localStorage.clear();
-  global.fetch = vi.fn();
+  // El guard de sesión consulta /auth/me/ al montar: por defecto, sin sesión.
+  global.fetch = vi.fn().mockImplementation(sinSesion);
 });
 
 afterEach(() => {
@@ -32,14 +36,12 @@ test("renderiza formulario de login con campos requeridos", () => {
   expect(screen.getByRole("button", { name: /entrar/i })).toBeInTheDocument();
 });
 
-test("hace POST a /api/auth/login/ y guarda tokens al enviar válido", async () => {
-  const mockToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test";
-  const mockRefresh = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh";
-
-  global.fetch.mockResolvedValueOnce({
-    ok: true,
-    json: async () => ({ access: mockToken, refresh: mockRefresh }),
-  });
+test("hace POST a /api/auth/login/ y no guarda tokens (cookies HttpOnly)", async () => {
+  global.fetch.mockImplementation((url) =>
+    String(url).includes("/auth/login/")
+      ? Promise.resolve({ ok: true, json: async () => ({ detalle: "Sesión iniciada." }) })
+      : sinSesion()
+  );
 
   renderWithProviders(<Login />);
 
@@ -53,7 +55,7 @@ test("hace POST a /api/auth/login/ y guarda tokens al enviar válido", async () 
 
   await waitFor(() => {
     expect(global.fetch).toHaveBeenCalledWith(
-      "http://127.0.0.1:8000/api/auth/login/",
+      `${API_URL}/auth/login/`,
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -62,17 +64,17 @@ test("hace POST a /api/auth/login/ y guarda tokens al enviar válido", async () 
     );
   });
 
-  await waitFor(() => {
-    expect(localStorage.getItem("access")).toBe(mockToken);
-    expect(localStorage.getItem("refresh")).toBe(mockRefresh);
-  });
+  // La sesión vive en cookies HttpOnly: nada sensible queda en localStorage.
+  expect(localStorage.getItem("access")).toBeNull();
+  expect(localStorage.getItem("refresh")).toBeNull();
 });
 
 test("muestra error si credenciales inválidas", async () => {
-  global.fetch.mockResolvedValueOnce({
-    ok: false,
-    json: async () => ({ detalle: "Credenciales inválidas." }),
-  });
+  global.fetch.mockImplementation((url) =>
+    String(url).includes("/auth/login/")
+      ? Promise.resolve({ ok: false, json: async () => ({ detalle: "Credenciales inválidas." }) })
+      : sinSesion()
+  );
 
   renderWithProviders(<Login />);
 

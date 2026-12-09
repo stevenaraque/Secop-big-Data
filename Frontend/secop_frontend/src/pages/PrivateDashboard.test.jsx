@@ -10,15 +10,14 @@ function client() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-// JWT sin firmar con exp futuro: pasa obtenerTokenVigente sin refresh (un "t" plano sería 401 real).
-const T = ["e30", "eyJzdWIiOjcsImV4cCI6OTk5OTk5OTk5OX0", "e30"].join(".");
-
 function renderPrivate(ui) {
   return render(<MemoryRouter><QueryClientProvider client={client()}><Toaster />{ui}</QueryClientProvider></MemoryRouter>);
 }
 
 beforeEach(() => {
   localStorage.clear();
+  // Evita el GET /auth/csrf/ de authFetch: mismo origen → el token sale de la cookie.
+  document.cookie = "csrftoken=test";
   global.fetch = vi.fn();
 });
 
@@ -26,13 +25,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Respuestas reales (Response): authFetch lee headers/clone, un objeto plano no basta.
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
 describe("PrivateDashboard", () => {
   it("renderiza form radar + bandeja vacía", async () => {
     global.fetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [], count: 0 }) });
+      .mockResolvedValueOnce(json({ results: [] }))
+      .mockResolvedValueOnce(json({ results: [], count: 0 }));
 
-    renderPrivate(<PrivateDashboard token={T} />);
+    renderPrivate(<PrivateDashboard usuario={{ id: 7 }} />);
 
     expect(screen.getByText("Nuevo Radar")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("pavimento")).toBeInTheDocument();
@@ -44,10 +46,10 @@ describe("PrivateDashboard", () => {
 
   it("rechaza filtros_extras no-JSON sin POST", async () => {
     global.fetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [], count: 0 }) });
+      .mockResolvedValueOnce(json({ results: [] }))
+      .mockResolvedValueOnce(json({ results: [], count: 0 }));
 
-    renderPrivate(<PrivateDashboard token={T} />);
+    renderPrivate(<PrivateDashboard usuario={{ id: 7 }} />);
 
     fireEvent.change(screen.getByPlaceholderText("pavimento"), { target: { value: "puente" } });
     fireEvent.change(screen.getByPlaceholderText('{"orden":"1"}'), {
@@ -63,12 +65,12 @@ describe("PrivateDashboard", () => {
 
   it("crea radar con POST y confirma mensaje", async () => {
     global.fetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [], count: 0 }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 9 }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [{ id: 9 }] }) });
+      .mockResolvedValueOnce(json({ results: [] }))
+      .mockResolvedValueOnce(json({ results: [], count: 0 }))
+      .mockResolvedValueOnce(json({ id: 9 }))
+      .mockResolvedValueOnce(json({ results: [{ id: 9 }] }));
 
-    renderPrivate(<PrivateDashboard token={T} />);
+    renderPrivate(<PrivateDashboard usuario={{ id: 7 }} />);
 
     fireEvent.change(screen.getByPlaceholderText("pavimento"), { target: { value: "puente" } });
     fireEvent.click(screen.getByRole("button", { name: /crear radar/i }));
@@ -84,7 +86,9 @@ describe("PrivateDashboard", () => {
 });
 
 describe("App guard", () => {
-  it("sin token redirige a login", async () => {
+  it("sin sesión redirige a login", async () => {
+    // Sin cookies de sesión: /auth/me/ y el refresh responden 401.
+    global.fetch.mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
     // App usa BrowserRouter interno: se entra a /app vía historial (ruta privada, no la pública /)
     window.history.pushState({}, "", "/app");
     render(

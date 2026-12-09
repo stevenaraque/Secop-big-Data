@@ -43,42 +43,33 @@ function SkipLink() {
 }
 
 function PublicDashboardRoute() {
-  // Público real: observatorio sin login — AllowAny en backend, token opcional. SaaS privado sigue en /app con PrivateRoute.
-  const token = localStorage.getItem("access"); // null si anonimo, dashboard funciona igual (agregados <50KB)
+  // Público real: observatorio sin login. Si hay sesión por cookie, authFetch la usa sola.
   return (
     <>
       <SkipLink />
-      <DashboardModern token={token} />
+      <DashboardModern />
     </>
   );
 }
 
 function PrivateRoute() {
-  // P1-5: valida exp del access antes de pintar privado (antes solo existencia → flash con token expirado).
-  // Si expiró, intenta 1 refresh single-flight; solo si el backend lo RECHAZA expulsa a /login.
-  // Un fallo de red/timeout deja la sesión intacta y muestra "Reintentar" (antes: PantallaCarga eterna).
-  const [estado, setEstado] = useState(() => {
-    const t = localStorage.getItem("access");
-    if (!t) return "no";
-    try {
-      const exp = JSON.parse(atob(t.split(".")[1])).exp;
-      if (!exp || exp * 1000 < Date.now()) return "revisar";
-      return "ok";
-    } catch {
-      return "revisar";
-    }
-  });
+  // Sesión por cookie HttpOnly: JS no puede leer el token, así que se pregunta a
+  // /auth/me/ (verificarSesion renueva el refresh si el access expiró).
+  // Si la red falla, la sesión NO se destruye: se muestra "Reintentar".
+  const [estado, setEstado] = useState("revisar");
+  const [usuario, setUsuario] = useState(null);
   useEffect(() => {
     if (estado !== "revisar") return;
     let vivo = true;
     (async () => {
-      try {
-        const { refreshAccess } = await import("./lib/api.js");
-        const res = await refreshAccess();
-        if (!vivo) return;
-        setEstado(res.access ? "ok" : res.definitivo ? "no" : "error");
-      } catch {
-        if (vivo) setEstado("error");
+      const { verificarSesion } = await import("./lib/api.js");
+      const res = await verificarSesion();
+      if (!vivo) return;
+      if (res.autenticado) {
+        setUsuario(res.usuario);
+        setEstado("ok");
+      } else {
+        setEstado(res.definitivo ? "no" : "error");
       }
     })();
     return () => { vivo = false; };
@@ -105,7 +96,7 @@ function PrivateRoute() {
               type="button"
               onClick={async () => {
                 const { doLogout } = await import("./lib/api.js");
-                doLogout(false);
+                await doLogout(false);
                 setEstado("no");
               }}
               className="h-9 px-4 rounded-full border border-zinc-300 dark:border-zinc-600 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800"
@@ -117,11 +108,10 @@ function PrivateRoute() {
       </div>
     );
   }
-  const token = localStorage.getItem("access");
   return (
     <>
       <SkipLink />
-      <PrivateDashboard token={token} />
+      <PrivateDashboard usuario={usuario} />
     </>
   );
 }

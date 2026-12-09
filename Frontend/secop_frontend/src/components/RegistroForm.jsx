@@ -134,7 +134,7 @@ export default function RegistroForm({ onExito }) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const r = await fetch(`${API}/auth/register/`, {
+      const r = await fetch(`${API}/auth/register/`, { credentials: "include",
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nombre_usuario: nombreUsuario.trim(), correo: correo.trim().toLowerCase(), contrasena }),

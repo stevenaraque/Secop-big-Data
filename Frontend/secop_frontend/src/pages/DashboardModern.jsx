@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, memo, lazy, Suspense } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { animate } from "animejs";
@@ -17,7 +17,7 @@ import ProfilerDual from "./ProfilerDual.jsx";
 import DataTableSECOP from "./DataTableSECOP.jsx";
 import StatusMark from "../components/StatusMark.jsx";
 import Enlace from "../components/Enlace.jsx";
-import DashboardSidebar, { DASHBOARD_NAV_GROUPS } from "../components/DashboardSidebar.jsx";
+import DashboardSidebar from "../components/DashboardSidebar.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import LazySection from "../components/LazySection.jsx";
 import ErrorBoundary from "../components/ErrorBoundary.jsx";
@@ -27,37 +27,30 @@ import { dineroCorto, dineroExacto } from "../lib/formato.js";
 import { ArrowRight, DownloadSimple as Download, X, Database, CurrencyCircleDollar, TrendUp, MapPin, ChartBar, BellRinging, Lightning, MagnifyingGlass } from "@phosphor-icons/react";
 import "../components/glass-card.css";
 
-import { API_URL as API, obtenerTokenVigente } from "../lib/api.js";
-async function errorConStatus(r, etiqueta) {
-  const e = new Error(etiqueta);
-  e.status = r.status;
-  throw e;
+import { authFetch, doLogout } from "../lib/api.js";
+
+// Secciones navegables: la URL (?seccion=) es la fuente de verdad para que la
+// vista se pueda compartir, recargar y recorrer con atrás/adelante.
+// "exportar" es un alias de "contratos": no tiene sección propia.
+const SECCIONES = ["resumen", "profiler", "mapa", "top", "contratos", "banderas", "predominio", "entidades", "grafo", "umbrales", "actualizacion", "exportar"];
+const seccionValida = (s) => (SECCIONES.includes(s) ? s : null);
+const anclaDe = (s) => (s === "exportar" ? "contratos" : s);
+
+/** @returns {Promise<import("../lib/tipos.js").ResumenContratos>} */
+async function fetchResumen(d) {
+  return authFetch("/optimized/resumen/", { params: d ? { depto: d } : undefined });
 }
-async function fetchResumen(d, t) {
-  const headers = t ? { Authorization: `Bearer ${t}` } : {};
-  const r = await fetch(`${API}/optimized/resumen/${d ? `?depto=${encodeURIComponent(d)}` : ""}`, { headers });
-  if (!r.ok) errorConStatus(r, "Error resumen");
-  return r.json();
+/** @returns {Promise<import("../lib/tipos.js").TopContratistas>} */
+async function fetchTop(d) {
+  return authFetch("/optimized/top-contratistas/", { params: { limit: 5, ...(d ? { depto: d } : {}) } });
 }
-async function fetchTop(d, t) {
-  const headers = t ? { Authorization: `Bearer ${t}` } : {};
-  const r = await fetch(`${API}/optimized/top-contratistas/?limit=5${d ? `&depto=${encodeURIComponent(d)}` : ""}`, { headers });
-  if (!r.ok) errorConStatus(r, "Error top");
-  return r.json();
+/** @returns {Promise<import("../lib/tipos.js").MapaDirecta>} */
+async function fetchMapa() {
+  return authFetch("/optimized/mapa-directa/");
 }
-async function fetchMapa(t) {
-  const headers = t ? { Authorization: `Bearer ${t}` } : {};
-  const r = await fetch(`${API}/optimized/mapa-directa/`, { headers });
-  if (!r.ok) errorConStatus(r, "Error mapa");
-  return r.json();
-}
-async function fetchContratos({ depto }, t) {
-  const p = new URLSearchParams({ page: 1, page_size: 20 });
-  if (depto) p.set("depto", depto);
-  const headers = t ? { Authorization: `Bearer ${t}` } : {};
-  const r = await fetch(`${API}/contratos/?${p}`, { headers });
-  if (!r.ok) errorConStatus(r, "Error contratos");
-  return r.json();
+/** @returns {Promise<import("../lib/tipos.js").Paginado<import("../lib/tipos.js").Contrato>>} */
+async function fetchContratos({ depto }) {
+  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}) } });
 }
 
 // CTA radar estándar: la misma píldora en header, hero y sección CTA.
@@ -106,20 +99,58 @@ const KPICard = memo(function KPICard({ label, value, sub, delay = 0, icon: Icon
   );
 });
 
-async function fetchSerie(depto, token) {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
-  const r = await fetch(`${API}/optimized/serie-mensual/${depto ? `?depto=${encodeURIComponent(depto)}` : ""}`, { headers });
-  if (!r.ok) errorConStatus(r, "Error serie");
-  return r.json();
+/** @returns {Promise<import("../lib/tipos.js").SerieMensualResp>} */
+async function fetchSerie(depto) {
+  return authFetch("/optimized/serie-mensual/", { params: depto ? { depto } : undefined });
 }
 
-export default function DashboardModern({ token }) {
-  const [depto, setDepto] = useState("Boyacá");
+export default function DashboardModern() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [depto, setDepto] = useState(() => searchParams.get("depto") ?? "Boyacá");
   const [exportando, setExportando] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState("resumen");
+  const [activeSection, setActiveSection] = useState(() => seccionValida(searchParams.get("seccion")) ?? "resumen");
+  const activeRef = useRef(activeSection);
   const heroRef = useRef(null);
+
+  // La sesión vive en cookies HttpOnly: JS no puede leerla sin preguntar.
+  // Una consulta ligera (sin intentar refresh) decide el header y el gate del ETL.
+  const [autenticado, setAutenticado] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    authFetch("/auth/me/", { retry401: false })
+      .then(() => vivo && setAutenticado(true))
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, []);
+
+  // Cambiar territorio también queda en la URL: una vista compartida conserva depto + sección.
+  const cambiarDepto = (d) => {
+    setDepto(d);
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      if (d) p.set("depto", d);
+      else p.delete("depto");
+      return p;
+    }, { replace: true });
+  };
+
+  // URL → scroll: cubre deep links y atrás/adelante del navegador.
+  useEffect(() => {
+    const s = seccionValida(new URLSearchParams(window.location.search).get("seccion"));
+    if (!s || s === activeRef.current) return;
+    document.getElementById(anclaDe(s))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    activeRef.current = s;
+    setActiveSection(s);
+  }, [searchParams]);
+
+  // Al montar: si la URL trae una sección baja hasta ella (resumen ya está arriba).
+  useEffect(() => {
+    const s = seccionValida(new URLSearchParams(window.location.search).get("seccion"));
+    if (s && s !== "resumen") requestAnimationFrame(() => document.getElementById(anclaDe(s))?.scrollIntoView({ block: "start" }));
+  }, []);
+
   const reduce = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   // Para la píldora del CTA: clara sobre tarjeta oscura y viceversa
   const { dark } = useTheme();
@@ -130,37 +161,23 @@ export default function DashboardModern({ token }) {
   }, [reduce]);
 
   async function handleLogout() {
-    try {
-      await fetch(`${API}/auth/logout/`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("access")}` }, body: JSON.stringify({ refresh: localStorage.getItem("refresh") }) });
-    } catch {}
-    localStorage.removeItem("access");
-    localStorage.removeItem("refresh");
-    window.location.href = "/login";
+    await doLogout();
   }
 
-  // Público: queries funcionan anonimas (AllowAny) y con JWT; la key incluye modo
-  // para no mezclar caché anon/auth. token null => headers vacios
-  // P0: valida exp ANTES de disparar. Con expirado refresca 1 vez (single-flight) y las
-  // 5 queries salen con token vivo: 0×401, 0 reintentos. Si el refresh falla → anon (nunca expulsa a /login).
-  const [sesion, setSesion] = useState({ listo: false, t: null });
-  useEffect(() => {
-    let vivo = true;
-    obtenerTokenVigente(token).then((t) => { if (vivo) setSesion({ listo: true, t }); }).catch(() => { if (vivo) setSesion({ listo: true, t: null }); });
-    return () => { vivo = false; };
-  }, [token]);
-  const modo = sesion.t ? "auth" : "anon";
-  const { data: resumen, isLoading: cargandoResumen } = useQuery({ queryKey: ["resumen", depto, modo], queryFn: () => fetchResumen(depto, sesion.t), enabled: sesion.listo, staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
-  const { data: topData } = useQuery({ queryKey: ["top", depto, modo], queryFn: () => fetchTop(depto, sesion.t), enabled: sesion.listo, staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
-  const { data: mapaData } = useQuery({ queryKey: ["mapa", modo], queryFn: () => fetchMapa(sesion.t), enabled: sesion.listo, staleTime: 5 * 60 * 1000 });
+  // Público: cookies HttpOnly identifican al usuario si hay sesión; authFetch
+  // adjunta la cookie y refresca sola en 401. Ya no hay token legible en JS.
+  const { data: resumen, isLoading: cargandoResumen } = useQuery({ queryKey: ["resumen", depto], queryFn: () => fetchResumen(depto), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
+  const { data: topData } = useQuery({ queryKey: ["top", depto], queryFn: () => fetchTop(depto), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
+  const { data: mapaData } = useQuery({ queryKey: ["mapa"], queryFn: () => fetchMapa(), staleTime: 5 * 60 * 1000 });
   const territorios = [...(mapaData?.mapa || [])].sort((a, b) => String(a.departamento).localeCompare(String(b.departamento), "es"));
   // P1: conteo nacional real desde el mapa (siempre nacional). Sin hardcodear "6M".
   const totalNacional = (mapaData?.mapa || []).reduce((a, t) => a + (Number(t.total) || 0), 0);
   const totalCorto = totalNacional ? `${(totalNacional / 1e6).toLocaleString("es-CO", { maximumFractionDigits: 1 })}M` : null;
-  const { data: contratosPag, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto, modo], queryFn: () => fetchContratos({ depto }, sesion.t), enabled: sesion.listo, staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
+  const { data: contratosPag, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto], queryFn: () => fetchContratos({ depto }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
   const rows = contratosPag?.results ?? [];
 
   // Serie mensual para el scrub: una sola serie manda (valor, cambio, %)
-  const { data: serieData } = useQuery({ queryKey: ["serie", depto, modo], queryFn: () => fetchSerie(depto, sesion.t), enabled: sesion.listo, staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
+  const { data: serieData } = useQuery({ queryKey: ["serie", depto], queryFn: () => fetchSerie(depto), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
   const serieMensual = (serieData?.serie ?? []).map((s) => ({
     label: String(s.mes ?? "").slice(0, 7),
     valor: Number(s.suma ?? 0),
@@ -174,23 +191,35 @@ export default function DashboardModern({ token }) {
     const obs = new IntersectionObserver(
       (entries) => {
         entries.forEach((e) => {
-          if (e.isIntersecting) setActiveSection(e.target.id);
+          if (!e.isIntersecting) return;
+          const id = e.target.id;
+          activeRef.current = id;
+          setActiveSection(id);
+          // replace: el scrollspy no debe llenar el historial del navegador.
+          setSearchParams((prev) => {
+            if (prev.get("seccion") === id) return prev;
+            const p = new URLSearchParams(prev);
+            p.set("seccion", id);
+            return p;
+          }, { replace: true });
         });
       },
       { rootMargin: "-40% 0px -55% 0px", threshold: 0 }
     );
     els.forEach((el) => obs.observe(el));
     return () => obs.disconnect();
-  }, []);
+  }, [setSearchParams]);
 
   const handleSidebarNavigate = (item) => {
-    if (item.key === "exportar") {
-      // scroll a contratos y disparar export? solo scroll
-      document.getElementById("contratos")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else {
-      document.getElementById(item.key)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    document.getElementById(anclaDe(item.key))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    activeRef.current = item.key;
     setActiveSection(item.key);
+    // push: cada clic del menú es una entrada de historial → "atrás" vuelve a la anterior.
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      p.set("seccion", item.key);
+      return p;
+    });
     setMobileSidebarOpen(false);
   };
 
@@ -227,17 +256,17 @@ export default function DashboardModern({ token }) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            {token ? (
+            {autenticado ? (
               <Enlace to="/app" className="text-xs px-3 py-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1">Mis oportunidades</Enlace>
             ) : (
               <Enlace to="/login" className="text-xs px-3 py-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1">Iniciar sesión</Enlace>
             )}
             <label htmlFor="filtro-territorio" className="sr-only">Filtrar por territorio</label>
-            <select id="filtro-territorio" value={depto} onChange={(e) => setDepto(e.target.value)} className="h-9 max-w-[170px] sm:max-w-[240px] truncate rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/30">
+            <select id="filtro-territorio" value={depto} onChange={(e) => cambiarDepto(e.target.value)} className="h-9 max-w-[170px] sm:max-w-[240px] truncate rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/30">
               <option value="">Todos · Nacional</option>
               {territorios.map((t) => <option key={t.departamento} value={t.departamento}>{t.departamento} · {t.total}</option>)}
             </select>
-            {token ? (
+            {autenticado ? (
               <button aria-label="Cerrar sesión" onClick={handleLogout} className="h-9 w-9 shrink-0 rounded-full border border-zinc-200 dark:border-zinc-700 grid place-items-center text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"><X size={16} aria-hidden="true" /></button>
             ) : null}
             <ThemeToggle />
@@ -301,7 +330,7 @@ export default function DashboardModern({ token }) {
         {/* Profiler diferido: mide al acercarse (2 queries pesadas menos al abrir) */}
         <div id="profiler" className="scroll-mt-24">
         <LazySection minHeight={140} label="Cargando profiler">
-          <ErrorBoundary nombre="Profiler"><ProfilerDual token={token} depto={depto} /></ErrorBoundary>
+          <ErrorBoundary nombre="Profiler"><ProfilerDual depto={depto} /></ErrorBoundary>
         </LazySection>
         </div>
 
@@ -323,7 +352,7 @@ export default function DashboardModern({ token }) {
             <p className="text-xs text-zinc-500 dark:text-zinc-400">Clic filtra todo en sync • 100 FPS</p>
             <div className="mt-4 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 min-w-0">
               <Suspense fallback={<p className="p-4 text-xs text-zinc-500 dark:text-zinc-400">Cargando mapa…</p>}>
-                <ErrorBoundary nombre="Mapa"><MapaDirecta token={token} deptoActivo={depto} onSelectDepto={(n) => setDepto(n)} /></ErrorBoundary>
+                <ErrorBoundary nombre="Mapa"><MapaDirecta deptoActivo={depto} onSelectDepto={cambiarDepto} /></ErrorBoundary>
               </Suspense>
             </div>
           </motion.div>
@@ -356,13 +385,7 @@ export default function DashboardModern({ token }) {
                 setExportando(true);
                 const aviso = toast.loading(`Exportando CSV ${depto || "nacional"}…`);
                 try {
-                  const p = new URLSearchParams();
-                  if (depto) p.set("depto", depto);
-                  const headers = token ? { Authorization: `Bearer ${token}` } : {};
-                  const r = await fetch(`${API}/exportar/?${p}`, { headers });
-                  if (r.status === 429) throw new Error("Límite de descargas: espera 1 minuto y reintenta.");
-                  if (r.status === 401) throw new Error("Sesión vencida. Vuelve a entrar o descarga sin login.");
-                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                  const r = await authFetch("/exportar/", { params: depto ? { depto } : undefined, timeoutMs: 120000 });
                   const b = await r.blob();
                   const u = URL.createObjectURL(b);
                   const a = document.createElement("a");
@@ -374,7 +397,12 @@ export default function DashboardModern({ token }) {
                   URL.revokeObjectURL(u);
                   toast.success("CSV descargado", { id: aviso });
                 } catch (e) {
-                  toast.error(e?.message || "No se pudo exportar. Reintenta.", { id: aviso });
+                  const msg = e?.status === 429
+                    ? "Límite de descargas: espera 1 minuto y reintenta."
+                    : e?.status === 401
+                      ? "Sesión vencida. Vuelve a entrar o descarga sin login."
+                      : e?.message || "No se pudo exportar. Reintenta.";
+                  toast.error(msg, { id: aviso });
                 } finally {
                   setExportando(false);
                 }
@@ -403,33 +431,33 @@ export default function DashboardModern({ token }) {
         <section className="grid grid-cols-1 gap-4 sm:gap-6 min-w-0">
           <div id="banderas" className="scroll-mt-24">
           <LazySection minHeight={480} label="Cargando banderas">
-            <ErrorBoundary nombre="Banderas"><Banderas token={token} depto={depto} /></ErrorBoundary>
+            <ErrorBoundary nombre="Banderas"><Banderas depto={depto} /></ErrorBoundary>
           </LazySection>
           </div>
           <div id="predominio" className="scroll-mt-24">
           <LazySection minHeight={480} label="Cargando predominio">
-            <ErrorBoundary nombre="Predominio"><PredominioDirecta token={token} depto={depto} /></ErrorBoundary>
+            <ErrorBoundary nombre="Predominio"><PredominioDirecta depto={depto} /></ErrorBoundary>
           </LazySection>
           </div>
           <div id="umbrales" className="scroll-mt-24">
           <LazySection minHeight={160} label="Cargando umbrales">
-            <ErrorBoundary nombre="Umbrales"><Umbrales token={token} /></ErrorBoundary>
+            <ErrorBoundary nombre="Umbrales"><Umbrales /></ErrorBoundary>
           </LazySection>
           </div>
           <div id="actualizacion" className="scroll-mt-24">
           <LazySection minHeight={220} label="Cargando actualización">
-            <ErrorBoundary nombre="Actualización"><ActualizacionMasiva token={token} /></ErrorBoundary>
+            <ErrorBoundary nombre="Actualización"><ActualizacionMasiva autenticado={autenticado} /></ErrorBoundary>
           </LazySection>
           </div>
           <div id="entidades" className="scroll-mt-24">
           <LazySection minHeight={200} label="Cargando entidades">
-            <ErrorBoundary nombre="Entidades"><Entidades token={token} /></ErrorBoundary>
+            <ErrorBoundary nombre="Entidades"><Entidades /></ErrorBoundary>
           </LazySection>
           </div>
           <div id="grafo" className="scroll-mt-24">
           <LazySection minHeight={520} label="Cargando grafo">
               <Suspense fallback={<p className="text-xs text-zinc-500 dark:text-zinc-400">Cargando grafo…</p>}>
-                <ErrorBoundary nombre="Grafo"><Grafo token={token} depto={depto} /></ErrorBoundary>
+                <ErrorBoundary nombre="Grafo"><Grafo depto={depto} /></ErrorBoundary>
               </Suspense>
           </LazySection>
           </div>

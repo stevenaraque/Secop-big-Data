@@ -7,10 +7,9 @@ import "../components/glass-card.css";
 
 import { authFetch } from "../lib/api.js"
 
-async function fetchPredominio(umbral, depto, token) {
+async function fetchPredominio(umbral, depto) {
   return authFetch("/predominio-directa/", {
     params: { umbral, depto },
-    token,
   })
 }
 
@@ -19,13 +18,11 @@ const formatoCOP = (v) =>
 
 const columnHelper = createColumnHelper()
 
-export default function PredominioDirecta({ token, depto }) {
+export default function PredominioDirecta({ depto }) {
   const [umbral, setUmbral] = useState(80)
-  // P0: key incluye modo (anon/auth) + caché 5min + conserva anterior. Sin esto el login mezcla datos entre modos.
-  const modo = token ? "auth" : "anon"
   const { data, isLoading, isError, refetch: reintentar } = useQuery({
-    queryKey: ["predominio", umbral, depto, modo],
-    queryFn: () => fetchPredominio(umbral, depto, token),
+    queryKey: ["predominio", umbral, depto],
+    queryFn: () => fetchPredominio(umbral, depto),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   })

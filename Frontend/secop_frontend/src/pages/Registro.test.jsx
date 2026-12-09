@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, beforeEach, afterEach, vi } from "vitest";
 import Registro from "./Registro.jsx";
+import { API_URL } from "../lib/api.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const queryClient = new QueryClient();
@@ -10,9 +11,14 @@ function renderWithProviders(ui) {
   return render(<MemoryRouter><QueryClientProvider client={queryClient}>{ui}</QueryClientProvider></MemoryRouter>);
 }
 
+const sinSesion = () => Promise.resolve({ ok: false, status: 401, json: async () => ({}) });
+// El guard de sesión consulta /auth/me/ al montar: se ignoran sus llamadas.
+const sinPostARegistro = () =>
+  expect(global.fetch.mock.calls.some(([u]) => String(u).includes("/auth/register/"))).toBe(false);
+
 beforeEach(() => {
   localStorage.clear();
-  global.fetch = vi.fn();
+  global.fetch = vi.fn().mockImplementation(sinSesion);
 });
 
 afterEach(() => {
@@ -42,14 +48,15 @@ test("valida contraseñas no coinciden sin hacer POST", async () => {
   await waitFor(() => {
     expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Las contraseñas no coinciden");
   });
-  expect(global.fetch).not.toHaveBeenCalled();
+  sinPostARegistro();
 });
 
 test("hace POST a /api/auth/register/ y muestra ok al enviar válido", async () => {
-  global.fetch.mockResolvedValueOnce({
-    ok: true,
-    json: async () => ({ detalle: "Si el correo no existía, cuenta creada; si ya existía, se envió notificación a tu email." }),
-  });
+  global.fetch.mockImplementation((url) =>
+    String(url).includes("/auth/register/")
+      ? Promise.resolve({ ok: true, json: async () => ({ detalle: "Si el correo no existía, cuenta creada; si ya existía, se envió notificación a tu email." }) })
+      : sinSesion()
+  );
 
   renderWithProviders(<Registro />);
   await waitFor(() => expect(screen.getByLabelText("Nombre de usuario")).toBeInTheDocument());
@@ -62,7 +69,7 @@ test("hace POST a /api/auth/register/ y muestra ok al enviar válido", async () 
 
   await waitFor(() => {
     expect(global.fetch).toHaveBeenCalledWith(
-      "http://127.0.0.1:8000/api/auth/register/",
+      `${API_URL}/auth/register/`,
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -77,10 +84,11 @@ test("hace POST a /api/auth/register/ y muestra ok al enviar válido", async () 
 });
 
 test("muestra error si correo ya existe", async () => {
-  global.fetch.mockResolvedValueOnce({
-    ok: false,
-    json: async () => ({ correo: ["El correo ya está registrado."] }),
-  });
+  global.fetch.mockImplementation((url) =>
+    String(url).includes("/auth/register/")
+      ? Promise.resolve({ ok: false, json: async () => ({ correo: ["El correo ya está registrado."] }) })
+      : sinSesion()
+  );
 
   renderWithProviders(<Registro />);
   await waitFor(() => expect(screen.getByLabelText("Nombre de usuario")).toBeInTheDocument());
@@ -109,7 +117,7 @@ test("P1-3: rechaza común Password1 sin hacer POST", async () => {
   await waitFor(() => {
     expect(screen.getAllByRole("alert")[0]).toHaveTextContent("demasiado común");
   });
-  expect(global.fetch).not.toHaveBeenCalled();
+  sinPostARegistro();
 });
 
 test("P1-3: rechaza similar al usuario sin hacer POST", async () => {
@@ -125,15 +133,15 @@ test("P1-3: rechaza similar al usuario sin hacer POST", async () => {
   await waitFor(() => {
     expect(screen.getAllByRole("alert")[0]).toHaveTextContent("demasiado similar");
   });
-  expect(global.fetch).not.toHaveBeenCalled();
+  sinPostARegistro();
 });
 
 test("P1-1: muestra mensaje 429 sin colgarse", async () => {
-  global.fetch.mockResolvedValueOnce({
-    ok: false,
-    status: 429,
-    json: async () => ({ detalle: "throttled" }),
-  });
+  global.fetch.mockImplementation((url) =>
+    String(url).includes("/auth/register/")
+      ? Promise.resolve({ ok: false, status: 429, json: async () => ({ detalle: "throttled" }) })
+      : sinSesion()
+  );
 
   renderWithProviders(<Registro />);
   await waitFor(() => expect(screen.getByLabelText("Nombre de usuario")).toBeInTheDocument());

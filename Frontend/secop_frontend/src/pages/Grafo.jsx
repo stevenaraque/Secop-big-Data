@@ -16,10 +16,9 @@ import "../components/glass-card.css";
 
 import { authFetch } from "../lib/api.js"
 
-async function fetchGrafo(limit, depto, token) {
+async function fetchGrafo(limit, depto) {
   return authFetch("/grafo/", {
     params: { limit, depto },
-    token,
   })
 }
 
@@ -63,15 +62,13 @@ function AjusteInicial({ total }) {
   return null;
 }
 
-export default function Grafo({ token, depto }) {
+export default function Grafo({ depto }) {
   const [limit, setLimit] = useState(30)
   // El canvas NO hereda el tema: fondo explícito blanco/negro según toggle
   const { dark } = useTheme()
-  // P0: key incluye modo (anon/auth). Sin esto el login mezcla datos entre modos.
-  const modo = token ? "auth" : "anon"
   const { data, isLoading, isError, refetch: reintentar } = useQuery({
-    queryKey: ["grafo", limit, depto, modo],
-    queryFn: () => fetchGrafo(limit, depto, token),
+    queryKey: ["grafo", limit, depto],
+    queryFn: () => fetchGrafo(limit, depto),
     enabled: true,
     // P1: 5min + conserva anterior al cambiar filtro.
     staleTime: 1000 * 60 * 5,

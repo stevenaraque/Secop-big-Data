@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Enlace from "../components/Enlace.jsx";
@@ -7,52 +8,27 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 import "../components/glass-card.css";
 import { ArrowLeft, PencilSimple, Trash, Pause, Play, CaretLeft, CaretRight } from "@phosphor-icons/react";
 
-import { API_URL as API, obtenerTokenVigente } from "../lib/api.js";
+import { authFetch } from "../lib/api.js";
 const PAGE_RADARES = 4;
 const PAGE_OPOS = 5;
 
-function errorConStatus(r, etiqueta) {
-  const e = new Error(etiqueta);
-  e.status = r.status;
-  throw e;
-}
-async function fetchRadares(token) {
-  const r = await fetch(`${API}/radares/`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) errorConStatus(r, "radares");
-  const j = await r.json();
+// Toda la red pasa por authFetch: cookie HttpOnly, timeout, 401→refresh y errores DRF legibles.
+/** @returns {Promise<import("../lib/tipos.js").Radar[]>} */
+async function fetchRadares() {
+  const j = await authFetch("/radares/");
   return j.results ?? j.value ?? j;
 }
-async function fetchOpos(token, estado, page) {
-  const p = new URLSearchParams({ page: String(page + 1), page_size: String(PAGE_OPOS) });
-  if (estado) p.set("estado", estado);
-  const r = await fetch(`${API}/mis-oportunidades/?${p}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) errorConStatus(r, "oportunidades");
-  const j = await r.json();
-  return j;
-}
-
-// DRF devuelve {"campo": ["msg"]} — lo vuelve texto legible en vez de JSON crudo
-function detalleError(j, fallback) {
-  if (!j || typeof j !== "object") return fallback;
-  const partes = [];
-  for (const [k, v] of Object.entries(j)) {
-    const m = Array.isArray(v) ? v.join(" ") : typeof v === "object" ? JSON.stringify(v) : String(v);
-    partes.push(`${k}: ${m}`);
-  }
-  return (partes.join(" · ") || fallback).slice(0, 220);
+/** @returns {Promise<import("../lib/tipos.js").Paginado<import("../lib/tipos.js").Oportunidad>>} */
+async function fetchOpos(estado, page) {
+  return authFetch("/mis-oportunidades/", {
+    params: { page: page + 1, page_size: PAGE_OPOS, estado: estado || undefined },
+  });
 }
 
 const FORM_VACIO = { departamento_objetivo: "Boyaca", palabras_clave: "", rango_cuantia_min: "", rango_cuantia_max: "", ciudad: "", modalidad: "", filtros_extras: "" };
 
-// P0: sub del JWT para las queryKeys. Sin esto la cuenta B ve radares/bandeja de A 5min (caché compartida).
-function getSub(token) {
-  try {
-    const p = JSON.parse(atob(String(token).split(".")[1]));
-    return p.sub ?? p.user_id ?? "?";
-  } catch {
-    return "?";
-  }
-}
+// P0: sub del usuario para las queryKeys. Sin esto la cuenta B ve radares/bandeja de A 5min (caché compartida).
+// Con cookies HttpOnly el id viene de /auth/me/ (PrivateRoute lo pasa como prop).
 
 // Card de oportunidad: detalle completo del contrato que hizo match con el radar.
 // Qué: entidad, objeto expandible, valor/fecha/modalidad/contratista + acciones.
@@ -153,9 +129,21 @@ function ModalContrato({ op, onCerrar }) {
   );
 }
 
-export default function PrivateDashboard({ token }) {
+export default function PrivateDashboard({ usuario }) {
   const qc = useQueryClient();
-  const [filtroEstado, setFiltroEstado] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Filtro de la bandeja en la URL (?estado=Nueva): compartible y sobrevive a recargas.
+  const [filtroEstado, setFiltroEstado] = useState(() => searchParams.get("estado") ?? "");
+  const cambiarFiltro = (est) => {
+    setFiltroEstado(est);
+    setPagOpos(0);
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      if (est) p.set("estado", est);
+      else p.delete("estado");
+      return p;
+    }, { replace: true });
+  };
   const [form, setForm] = useState(FORM_VACIO);
   const [editandoId, setEditandoId] = useState(null);
   const [confirmBorrar, setConfirmBorrar] = useState(null);
@@ -166,15 +154,8 @@ export default function PrivateDashboard({ token }) {
   const cerrarDetalle = useCallback(() => setDetalleOp(null), []);
 
   // P0: keys con sub (sin fuga entre cuentas) + bandeja paginada en servidor (total real, no 20).
-  const sub = getSub(token);
-  // P1: valida exp antes de disparar (0×401). Mutations resuelven al momento del clic.
-  const [sesion, setSesion] = useState({ listo: false, t: null });
-  useEffect(() => {
-    let vivo = true;
-    obtenerTokenVigente(token).then((t) => { if (vivo) setSesion({ listo: true, t }); }).catch(() => { if (vivo) setSesion({ listo: true, t: null }); });
-    return () => { vivo = false; };
-  }, [token]);
-  const { data: radaresData, isLoading: cargandoRadares, isError: errorRadares, refetch: reintentarRadares } = useQuery({ queryKey: ["radares", sub], queryFn: () => fetchRadares(sesion.t), enabled: sesion.listo, staleTime: 1000 * 60 * 5 });
+  const sub = usuario?.id ?? "?";
+  const { data: radaresData, isLoading: cargandoRadares, isError: errorRadares, refetch: reintentarRadares } = useQuery({ queryKey: ["radares", sub], queryFn: fetchRadares, staleTime: 1000 * 60 * 5 });
   const radares = Array.isArray(radaresData) ? radaresData : radaresData?.results ?? [];
   const totalPagRadares = Math.max(1, Math.ceil(radares.length / PAGE_RADARES));
   const pagRadaresOk = Math.min(pagRadares, totalPagRadares - 1);
@@ -182,8 +163,7 @@ export default function PrivateDashboard({ token }) {
 
   const { data: oposData, isLoading: cargandoOpos, isError: errorOpos, refetch: reintentarOpos } = useQuery({
     queryKey: ["oportunidades", sub, filtroEstado, pagOpos],
-    queryFn: () => fetchOpos(sesion.t, filtroEstado, pagOpos),
-    enabled: sesion.listo,
+    queryFn: () => fetchOpos(filtroEstado, pagOpos),
     // P1: conserva bandeja al cambiar filtro estado.
     staleTime: 1000 * 60 * 5,
     placeholderData: keepPreviousData,
@@ -231,17 +211,7 @@ export default function PrivateDashboard({ token }) {
   }
 
   const crearRadar = useMutation({
-    mutationFn: async (payload) => {
-      const t = await obtenerTokenVigente(token);
-      if (!t) throw new Error("Sesión vencida. Vuelve a entrar.");
-      const r = await fetch(`${API}/radares/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify(payload),
-      });
-      if (!r.ok) throw new Error(detalleError(await r.json().catch(() => ({})), "No se pudo crear el radar."));
-      return r.json();
-    },
+    mutationFn: async (payload) => authFetch("/radares/", { method: "POST", body: JSON.stringify(payload) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["radares"] });
       setForm(FORM_VACIO);
@@ -251,17 +221,7 @@ export default function PrivateDashboard({ token }) {
   });
 
   const guardarEdicion = useMutation({
-    mutationFn: async ({ id, payload }) => {
-      const t = await obtenerTokenVigente(token);
-      if (!t) throw new Error("Sesión vencida. Vuelve a entrar.");
-      const r = await fetch(`${API}/radares/${id}/`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify(payload),
-      });
-      if (!r.ok) throw new Error(detalleError(await r.json().catch(() => ({})), "No se pudo guardar."));
-      return r.json();
-    },
+    mutationFn: async ({ id, payload }) => authFetch(`/radares/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["radares"] });
       setEditandoId(null);
@@ -272,17 +232,7 @@ export default function PrivateDashboard({ token }) {
   });
 
   const alternarActivo = useMutation({
-    mutationFn: async ({ id, activo }) => {
-      const t = await obtenerTokenVigente(token);
-      if (!t) throw new Error("Sesión vencida. Vuelve a entrar.");
-      const r = await fetch(`${API}/radares/${id}/`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify({ activo }),
-      });
-      if (!r.ok) throw new Error("No se pudo cambiar el estado.");
-      return r.json();
-    },
+    mutationFn: async ({ id, activo }) => authFetch(`/radares/${id}/`, { method: "PATCH", body: JSON.stringify({ activo }) }),
     onSuccess: (_, v) => {
       qc.invalidateQueries({ queryKey: ["radares"] });
       toast.success(v.activo ? "Radar activado." : "Radar pausado.");
@@ -292,13 +242,7 @@ export default function PrivateDashboard({ token }) {
 
   const borrarRadar = useMutation({
     mutationFn: async (id) => {
-      const t = await obtenerTokenVigente(token);
-      if (!t) throw new Error("Sesión vencida. Vuelve a entrar.");
-      const r = await fetch(`${API}/radares/${id}/`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${t}` },
-      });
-      if (!r.ok) throw new Error("No se pudo eliminar.");
+      await authFetch(`/radares/${id}/`, { method: "DELETE" });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["radares"] });
@@ -312,17 +256,7 @@ export default function PrivateDashboard({ token }) {
   });
 
   const cambiarEstado = useMutation({
-    mutationFn: async ({ id, estado }) => {
-      const t = await obtenerTokenVigente(token);
-      if (!t) throw new Error("Sesión vencida. Vuelve a entrar.");
-      const r = await fetch(`${API}/mis-oportunidades/${id}/`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify({ estado }),
-      });
-      if (!r.ok) throw new Error("No se pudo actualizar");
-      return r.json();
-    },
+    mutationFn: async ({ id, estado }) => authFetch(`/mis-oportunidades/${id}/`, { method: "PATCH", body: JSON.stringify({ estado }) }),
     onSuccess: (_, v) => {
       qc.invalidateQueries({ queryKey: ["oportunidades"] });
       toast.success(v.estado === "Postulado" ? "Marcada como postulada." : "Guardada en tu bandeja.");
@@ -516,7 +450,7 @@ export default function PrivateDashboard({ token }) {
               {["", "Nueva", "Guardada", "Postulado"].map((est) => (
                 <button
                   key={est || "todas"}
-                  onClick={() => { setFiltroEstado(est); setPagOpos(0); }}
+                  onClick={() => cambiarFiltro(est)}
                   aria-pressed={filtroEstado === est}
                   className={`h-7 px-3 rounded-full text-xs border ${filtroEstado === est ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 border-zinc-900 dark:border-zinc-100" : "bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800"}`}
                 >

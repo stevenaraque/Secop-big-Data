@@ -1,7 +1,6 @@
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from rest_framework import serializers
-from rest_framework_simplejwt.tokens import RefreshToken, TokenError
 
 class RegistroSerializer(serializers.ModelSerializer):
     nombre_usuario = serializers.CharField(source="username")
@@ -69,20 +68,6 @@ class InicioSesionSerializer(serializers.Serializer):
     def create(self, validated_data):
         from .services import servicio_usuarios
         return servicio_usuarios.crear_tokens(validated_data["usuario"])
-class CierreSesionSerializer(serializers.Serializer):
-    refresh = serializers.CharField()
-
-    def validate(self, data):
-        try:
-            token = RefreshToken(data["refresh"])
-            data["token"] = token
-        except TokenError:
-            raise serializers.ValidationError("Token inválido o ya expirado.")
-        return data
-
-    def save(self):
-        from .services import servicio_usuarios
-        servicio_usuarios.invalidar_refresh(self.validated_data["refresh"])
 
 
 class SolicitarRecuperacionSerializer(serializers.Serializer):

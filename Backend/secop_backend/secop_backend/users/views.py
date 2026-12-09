@@ -1,13 +1,48 @@
+from django.conf import settings
+from django.middleware.csrf import get_token
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from .serializers import (
     RegistroSerializer,
     InicioSesionSerializer,
-    CierreSesionSerializer,
     SolicitarRecuperacionSerializer,
     ConfirmarRecuperacionSerializer,
 )
+
+
+def _cookie_opciones(max_age):
+    return {
+        "max_age": max_age,
+        "httponly": True,
+        "secure": settings.AUTH_COOKIE_SECURE,
+        "samesite": settings.AUTH_COOKIE_SAMESITE,
+    }
+
+
+def _poner_cookies(respuesta, access, refresh=None):
+    """JWT en cookies HttpOnly: JS no puede leerlos (mitiga XSS)."""
+    respuesta.set_cookie(
+        settings.AUTH_ACCESS_COOKIE,
+        access,
+        path="/",
+        **_cookie_opciones(int(jwt_settings.ACCESS_TOKEN_LIFETIME.total_seconds())),
+    )
+    if refresh:
+        respuesta.set_cookie(
+            settings.AUTH_REFRESH_COOKIE,
+            refresh,
+            path=settings.AUTH_REFRESH_COOKIE_PATH,
+            **_cookie_opciones(int(jwt_settings.REFRESH_TOKEN_LIFETIME.total_seconds())),
+        )
+
+
+def _borrar_cookies(respuesta):
+    respuesta.delete_cookie(settings.AUTH_ACCESS_COOKIE, path="/")
+    respuesta.delete_cookie(settings.AUTH_REFRESH_COOKIE, path=settings.AUTH_REFRESH_COOKIE_PATH)
 
 
 class VistaRegistro(generics.CreateAPIView):
@@ -16,6 +51,8 @@ class VistaRegistro(generics.CreateAPIView):
     Espejo de VistaSolicitarRecuperacion (RF-22) que ya es genérica. Último punto de decisión confiable."""
     serializer_class = RegistroSerializer
     permission_classes = [permissions.AllowAny]
+    # Público: una cookie de sesión vieja no debe devolver 401 antes de registrarse.
+    authentication_classes = []
     # P0-4: scope register 20/min frena enumeración masiva sin tocar anon 200/min del observatorio.
     throttle_scope = "register"
 
@@ -78,6 +115,8 @@ class VistaRegistro(generics.CreateAPIView):
 
 class VistaLogin(APIView):
     permission_classes = [permissions.AllowAny]
+    # Público: un access token expirado en cookie no debe bloquear el re-login.
+    authentication_classes = []
     # P0-4: scope login 10/min frena fuerza bruta (antes anon 200/min = 288k/día/IP).
     throttle_scope = "login"
 
@@ -91,29 +130,92 @@ class VistaLogin(APIView):
             servicio_contratos.registrar_auditoria(usuario=datos.get("correo") or datos.get("nombre_usuario") or request.data.get("correo",""), accion="login", detalle=f"login {datos.get('correo','')}")
         except Exception:
             pass
-        return Response(datos, status=status.HTTP_200_OK)
+        # P0-5: los JWT viajan SOLO en cookies HttpOnly, nunca en el body.
+        respuesta = Response(
+            {
+                "detalle": "Sesión iniciada.",
+                "id": datos.get("id"),
+                "nombre_usuario": datos.get("nombre_usuario"),
+                "correo": datos.get("correo"),
+            },
+            status=status.HTTP_200_OK,
+        )
+        _poner_cookies(respuesta, datos["access"], datos.get("refresh"))
+        get_token(request)  # deja csrftoken listo para el doble envío
+        return respuesta
 
 
 class VistaLogout(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    # AllowAny: cerrar sesión debe funcionar aunque el access ya haya expirado.
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
 
     def post(self, request):
-        serializador = CierreSesionSerializer(data=request.data)
-        serializador.is_valid(raise_exception=True)
-        serializador.save()
-        # RNF-08: auditoría logout
+        refresh = request.COOKIES.get(settings.AUTH_REFRESH_COOKIE)
+        if refresh:
+            try:
+                from .services import servicio_usuarios
+                servicio_usuarios.invalidar_refresh(refresh)
+            except Exception:
+                pass  # token ya expirado/blacklisteado: igual se borran cookies
+        respuesta = Response({"detalle": "Sesión cerrada correctamente."}, status=status.HTTP_205_RESET_CONTENT)
+        _borrar_cookies(respuesta)
+        return respuesta
+
+
+class VistaRefresh(APIView):
+    """Rota el refresh leyéndolo de la cookie HttpOnly (no del body)."""
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []  # no fallar por un access cookie expirado
+
+    def post(self, request):
+        refresh = request.COOKIES.get(settings.AUTH_REFRESH_COOKIE)
+        if not refresh:
+            return Response({"detalle": "Sin sesión."}, status=status.HTTP_401_UNAUTHORIZED)
+        serializador = TokenRefreshSerializer(data={"refresh": refresh})
         try:
-            from contratos.services import servicio_contratos
-            servicio_contratos.registrar_auditoria(usuario=request.user, accion="logout", detalle="logout")
-        except Exception:
-            pass
-        return Response({"detalle": "Sesión cerrada correctamente."}, status=status.HTTP_205_RESET_CONTENT)
+            valido = serializador.is_valid()
+        except TokenError:
+            valido = False
+        if not valido:
+            respuesta = Response({"detalle": "Sesión expirada."}, status=status.HTTP_401_UNAUTHORIZED)
+            _borrar_cookies(respuesta)
+            return respuesta
+        datos = serializador.validated_data
+        respuesta = Response({"detalle": "Token renovado."}, status=status.HTTP_200_OK)
+        _poner_cookies(respuesta, datos["access"], datos.get("refresh"))
+        return respuesta
+
+
+class VistaMe(APIView):
+    """Datos mínimos de la sesión actual para el guard del front (cookie → sin JWT legible)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        usuario = request.user
+        return Response(
+            {"id": usuario.id, "nombre_usuario": usuario.username, "correo": usuario.email},
+            status=status.HTTP_200_OK,
+        )
+
+
+class VistaCsrf(APIView):
+    """Entrega el token CSRF para el doble envío (la cookie la pone el middleware)."""
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        return Response({"csrfToken": get_token(request)}, status=status.HTTP_200_OK)
 
 
 class VistaSolicitarRecuperacion(APIView):
     """RF-22: POST {correo} siempre 200, no revela si existe. Qué: enlace 30min. Por qué: OWASP."""
 
     permission_classes = [permissions.AllowAny]
+    authentication_classes = []
     # P0-4: scope recuperar 20/min evita spam de emails + enumeración.
     throttle_scope = "recuperar"
 
@@ -131,6 +233,7 @@ class VistaConfirmarRecuperacion(APIView):
     """RF-22: POST {token, nueva_contrasena} valida 30min + un solo uso + política. Qué: set_password. Por qué: PBKDF2."""
 
     permission_classes = [permissions.AllowAny]
+    authentication_classes = []
     # P0-4: mismo scope recuperar 20/min (quema de tokens + prueba de enlaces).
     throttle_scope = "recuperar"
 

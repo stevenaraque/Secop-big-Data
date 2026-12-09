@@ -7,10 +7,9 @@ import "../components/glass-card.css";
 
 import { authFetch } from "../lib/api.js"
 
-async function fetchBanderas(umbral, depto, token) {
+async function fetchBanderas(umbral, depto) {
   return authFetch("/banderas-concentracion/", {
     params: { umbral, depto },
-    token,
   })
 }
 
@@ -19,13 +18,11 @@ const formatoCOP = (v) =>
 
 const columnHelper = createColumnHelper()
 
-export default function Banderas({ token, depto }) {
+export default function Banderas({ depto }) {
   const [umbral, setUmbral] = useState(30)
-  // P0: key incluye modo (anon/auth) + caché 5min + conserva anterior. Sin esto el login mezcla datos entre modos.
-  const modo = token ? "auth" : "anon"
   const { data, isLoading, isError, refetch: reintentar } = useQuery({
-    queryKey: ["banderas", umbral, depto, modo],
-    queryFn: () => fetchBanderas(umbral, depto, token),
+    queryKey: ["banderas", umbral, depto],
+    queryFn: () => fetchBanderas(umbral, depto),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   })

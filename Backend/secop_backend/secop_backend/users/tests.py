@@ -72,7 +72,10 @@ class TestRegistroSinOraculo(TestCase):
             format="json",
         )
         self.assertEqual(r_login.status_code, 200)
-        self.assertIn("access", r_login.data)
+        # P0-5: los tokens ya no van en el body; viajan en cookies HttpOnly.
+        from django.conf import settings
+
+        self.assertIn(settings.AUTH_ACCESS_COOKIE, r_login.cookies)
 
 
 class TestPoliticaContrasena(TestCase):
@@ -127,24 +130,72 @@ class TestRefreshRotation(TestCase):
         )
 
     def test_refresh_rota_y_quema_anterior(self):
+        from django.conf import settings
+
         r_login = self.client.post(
             "/api/auth/login/",
             {"correo": "rotar@example.com", "contrasena": "Password1a"},
             format="json",
         )
         self.assertEqual(r_login.status_code, 200)
-        refresh1 = r_login.data["refresh"]
-        r_ref = self.client.post(
-            "/api/auth/token/refresh/", {"refresh": refresh1}, format="json"
-        )
+        refresh1 = r_login.cookies[settings.AUTH_REFRESH_COOKIE].value
+        self.assertTrue(refresh1)
+        # El refresh lee la cookie, no el body
+        r_ref = self.client.post("/api/auth/token/refresh/", {}, format="json")
         self.assertEqual(r_ref.status_code, 200)
-        self.assertIn("access", r_ref.data)
-        self.assertNotEqual(r_ref.data.get("refresh"), refresh1)
+        refresh2 = r_ref.cookies[settings.AUTH_REFRESH_COOKIE].value
+        self.assertNotEqual(refresh2, refresh1)
         # El anterior queda blacklisteado: reutilizarlo ya no da 200
-        r_reuso = self.client.post(
-            "/api/auth/token/refresh/", {"refresh": refresh1}, format="json"
-        )
+        self.client.cookies[settings.AUTH_REFRESH_COOKIE] = refresh1
+        r_reuso = self.client.post("/api/auth/token/refresh/", {}, format="json")
         self.assertNotEqual(r_reuso.status_code, 200)
+
+
+class TestAuthPorCookie(TestCase):
+    """P0-5: JWT en cookies HttpOnly + CSRF obligatorio en métodos inseguros."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        # enforce_csrf_checks=True: el test client normal desactiva CSRF y no probaría nada.
+        self.client = APIClient(enforce_csrf_checks=True)
+        User.objects.create_user(
+            username="cookie", email="cookie@example.com", password="Password1a"
+        )
+        self.r_login = self.client.post(
+            "/api/auth/login/",
+            {"correo": "cookie@example.com", "contrasena": "Password1a"},
+            format="json",
+        )
+
+    def test_login_no_devuelve_tokens_y_crea_cookies_httponly(self):
+        from django.conf import settings
+
+        self.assertEqual(self.r_login.status_code, 200)
+        self.assertNotIn("access", self.r_login.data)
+        self.assertNotIn("refresh", self.r_login.data)
+        self.assertIn(settings.AUTH_ACCESS_COOKIE, self.r_login.cookies)
+        self.assertTrue(self.r_login.cookies[settings.AUTH_ACCESS_COOKIE]["httponly"])
+
+    def test_me_con_cookie(self):
+        r = self.client.get("/api/auth/me/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["correo"], "cookie@example.com")
+
+    def test_post_sin_csrf_header_es_rechazado(self):
+        r = self.client.post("/api/radares/", {"palabras_clave": "x"}, format="json")
+        self.assertEqual(r.status_code, 403)
+
+    def test_post_con_csrf_header_pasa(self):
+        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
+        r = self.client.post(
+            "/api/radares/",
+            {"palabras_clave": "x"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertNotIn(r.status_code, (401, 403))
 
 
 class TestLoginThrottle(TestCase):

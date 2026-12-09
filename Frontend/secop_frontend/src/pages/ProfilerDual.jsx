@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { motion } from "motion/react";
 
-import { API_URL as API } from "../lib/api.js";
+import { authFetch } from "../lib/api.js";
 import "../components/glass-card.css";
 
 // Barra fuera del render: crear componentes dentro del render resetea su estado.
@@ -31,7 +31,7 @@ function Barra({ label, ms, color, total }) {
 // Profiler Dual 4 barras: BD | Python | TTFB | Render + toggle Usuario/Ingeniería
 // Design: Telemetry Tactico (mono, scanlines sutiles, 1 acento emerald <80%, DENSITY 8)
 // Stack: recharts + motion + mono numbers
-export default function ProfilerDual({ token, depto }) {
+export default function ProfilerDual({ depto }) {
   const [modo, setModo] = useState("usuario"); // usuario | ingenieria
   const [opt, setOpt] = useState(null);
   const [naive, setNaive] = useState(null);
@@ -47,22 +47,20 @@ export default function ProfilerDual({ token, depto }) {
   useEffect(() => {
     // Público: profiler mide anon y con JWT (AllowAny en /optimized/ y /naive/); antes bloqueaba sin token
     let vivo = true;
-    const q = depto ? `?depto=${encodeURIComponent(depto)}` : "";
 
+    /**
+     * Mide una consulta y guarda su resultado y TTFB.
+     * @param {string} url
+     * @param {(v: import("../lib/tipos.js").PerfilResumen) => void} setData
+     * @param {(v: number) => void} setTtfb
+     * @returns {Promise<import("../lib/tipos.js").PerfilResumen|null>}
+     */
     async function medir(url, setData, setTtfb) {
       const t0 = performance.now();
-      const r = await fetch(`${API}${url}${q}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!r.ok) {
-        const e = new Error(`HTTP ${r.status}`);
-        e.status = r.status;
-        e.url = url;
-        throw e;
-      }
+      // authFetch centraliza JWT/timeout/errores; el TTFB ahora incluye el parseo del JSON (50KB).
+      const j = await authFetch(url, { params: depto ? { depto } : undefined });
       const t1 = performance.now();
       const ttfb = Math.round(t1 - t0);
-      const j = await r.json();
       if (!vivo) return null;
       setData(j);
       setError(null);
@@ -95,7 +93,7 @@ export default function ProfilerDual({ token, depto }) {
     return () => {
       vivo = false;
     };
-  }, [token, depto]);
+  }, [depto]);
 
   // P0: error visible en vez de NaN. 413 = naive apagado por tamaño (diseño backend).
   // P1: naiveBloqueado = lo omitimos en el front (ni se pide) — mensaje pedagógico, sin request fallido.

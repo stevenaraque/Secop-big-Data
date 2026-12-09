@@ -57,6 +57,17 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_HTTPONLY = False  # False para que React lea csrftoken si lo necesita
 CSRF_COOKIE_SAMESITE = "Lax"
 
+# Auth JWT en cookies HttpOnly (el front nunca ve el token: mitiga XSS).
+# Dev: SameSite=Lax alcanza si front y API comparten host (localhost).
+# Prod cross-site (Vercel -> Render): AUTH_COOKIE_SAMESITE=None + AUTH_COOKIE_SECURE=True.
+AUTH_ACCESS_COOKIE = "access_token"
+AUTH_REFRESH_COOKIE = "refresh_token"
+AUTH_REFRESH_COOKIE_PATH = "/api/auth/"
+AUTH_COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "False" if DEBUG else "True") == "True"
+AUTH_COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "Lax")
+if AUTH_COOKIE_SAMESITE.lower() == "none" and not AUTH_COOKIE_SECURE:
+    raise ImproperlyConfigured("AUTH_COOKIE_SAMESITE=None exige AUTH_COOKIE_SECURE=True (el navegador rechaza la cookie si no).")
+
 
 # Application definition
 
@@ -186,7 +197,7 @@ STATIC_URL = 'static/'
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "users.authentication.CookieJWTAuthentication",
     ),
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",

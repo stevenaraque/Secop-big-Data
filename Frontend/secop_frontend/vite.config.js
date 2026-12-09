@@ -15,6 +15,10 @@ export default defineConfig({
   // Polling: el dev detecta SIEMPRE lo guardado en disco. Solo afecta a `dev`, no al build.
   server: {
     watch: { usePolling: true, interval: 300 },
+    // Dev same-origin: las cookies HttpOnly de sesión funcionan sin CORS ni SameSite=None.
+    proxy: {
+      "/api": { target: "http://127.0.0.1:8000", changeOrigin: true },
+    },
   },
   build: {
     chunkSizeWarningLimit: 600,

@@ -1,32 +1,12 @@
 // lib/api.js — único punto de acceso al backend.
-// Por qué: 19 archivos repetían `VITE_API_URL || localhost`. Un cambio de URL rompía prod.
-// Uso: import { API_URL, authFetch, getToken } from "../lib/api.js"
+// Sesión: JWT en cookies HttpOnly (JS nunca ve el token) + CSRF de doble envío.
+// Uso: import { API_URL, authFetch, verificarSesion, doLogout } from "../lib/api.js"
 
-export const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api";
+export const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "/api" : "http://127.0.0.1:8000/api");
 
-export function getToken() {
-  return localStorage.getItem("access");
-}
-
-// P0: exp local sin pedir al backend. Margen 30s para no usar un token que muere en vuelo.
-export function tokenExpirado(t, margenMs = 30000) {
-  if (!t) return true;
-  try {
-    const exp = JSON.parse(atob(t.split(".")[1])).exp;
-    if (!exp) return true;
-    return exp * 1000 < Date.now() + margenMs;
-  } catch {
-    return true;
-  }
-}
-
-// P0: token vivo o null. Con expirado intenta 1 refresh single-flight; si falla → null (anon), nunca token muerto.
-export async function obtenerTokenVigente(t) {
-  if (!t) return null;
-  if (!tokenExpirado(t)) return t;
-  const res = await refreshAccess();
-  return res.access;
-}
+const METODOS_SEGUROS = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
+const RUTAS_AUTH = ["/auth/login/", "/auth/register/", "/auth/token/refresh/", "/auth/recuperar/", "/auth/restablecer/", "/auth/csrf/"];
+const esRutaAuth = (path) => RUTAS_AUTH.some((p) => path.includes(p));
 
 function buildUrl(path, params) {
   const base = path.startsWith("http") ? path : `${API_URL}${path}`;
@@ -39,44 +19,88 @@ function buildUrl(path, params) {
   return qs ? `${base}?${qs}` : base;
 }
 
-// fetch con JWT + timeout 45s + mensajes de error útiles.
-// 45s: los agregados fríos sobre 9.3M pueden tardar (luego van por caché/resumen).
-// No hace logout global: eso lo hace el interceptor de main.jsx solo para /api (no login).
-export async function authFetch(path, { params, token, timeoutMs = 45000, ...init } = {}) {
-  const t = token ?? getToken();
+// CSRF de doble envío. El token se guarda en memoria (no en localStorage).
+// Si la cookie csrftoken es legible (mismo origen) se reutiliza; si no
+// (front y API en dominios distintos), se pide a /auth/csrf/.
+let _csrf = null;
+let _csrfPromise = null;
+
+function leerCookie(nombre) {
+  const par = document.cookie.split("; ").find((c) => c.startsWith(`${nombre}=`));
+  return par ? par.slice(nombre.length + 1) : null;
+}
+
+async function obtenerCsrf() {
+  if (_csrf) return _csrf;
+  const deCookie = leerCookie("csrftoken");
+  if (deCookie) {
+    _csrf = deCookie;
+    return _csrf;
+  }
+  if (!_csrfPromise) {
+    _csrfPromise = fetch(`${API_URL}/auth/csrf/`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((d) => { _csrf = d.csrfToken || null; return _csrf; })
+      .catch(() => null)
+      .finally(() => { _csrfPromise = null; });
+  }
+  return _csrfPromise;
+}
+
+// DRF: {detail} o {campo: ["msg"]}. Lo aplana a texto legible.
+function mensajeDeError(j, fallback) {
+  if (!j || typeof j !== "object") return fallback;
+  if (j.detalle || j.detail || j.error) return String(j.detalle || j.detail || j.error);
+  const partes = [];
+  for (const [k, v] of Object.entries(j)) {
+    const m = Array.isArray(v) ? v.join(" ") : v && typeof v === "object" ? JSON.stringify(v) : String(v);
+    partes.push(k === "non_field_errors" ? m : `${k}: ${m}`);
+  }
+  return (partes.join(" · ") || fallback).slice(0, 220);
+}
+
+async function requestConTimeout(url, init, timeoutMs) {
   const ctrl = new AbortController();
   const id = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const r = await fetch(buildUrl(path, params), {
-      ...init,
-      signal: ctrl.signal,
-      headers: {
-        ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
-        ...(t ? { Authorization: `Bearer ${t}` } : {}),
-        ...(init.headers || {}),
-      },
-    });
-    if (!r.ok) {
-      let detalle = `HTTP ${r.status}`;
-      try {
-        const j = await r.clone().json();
-        detalle = j.detalle || j.detail || j.error || JSON.stringify(j).slice(0, 200);
-      } catch {
-        try {
-          const txt = await r.clone().text();
-          if (txt) detalle = txt.slice(0, 200);
-        } catch {
-          /* conserva HTTP status */
-        }
-      }
-      const e = new Error(detalle);
-      e.status = r.status;
-      e.url = path;
-      throw e;
+    return await fetch(url, { ...init, signal: init.signal ?? ctrl.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+/**
+ * fetch autenticado por cookie: timeout, CSRF, 401→refresh→reintento y errores DRF legibles.
+ * @template [T=unknown]
+ * @param {string} path
+ * @param {RequestInit & {params?: Record<string, string|number|boolean|null|undefined>, token?: string|null, timeoutMs?: number, retry401?: boolean}} [opciones]
+ * @returns {Promise<T|Response>} JSON parseado, o Response cruda (CSV/blob).
+ */
+export async function authFetch(path, { params, token, timeoutMs = 45000, retry401 = true, ...init } = {}) {
+  const url = buildUrl(path, params);
+  const metodo = String(init.method || "GET").toUpperCase();
+  const armarInit = async (tok) => {
+    const headers = {
+      ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+      ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      ...(init.headers || {}),
+    };
+    // Solo la auth por cookie necesita CSRF; con Bearer explícito no hay cookie en juego.
+    if (!METODOS_SEGUROS.has(metodo) && !tok) {
+      const csrf = await obtenerCsrf();
+      if (csrf) headers["X-CSRFToken"] = csrf;
     }
-    const ct = r.headers.get("content-type") || "";
-    if (ct.includes("application/json")) return r.json();
-    return r;
+    return { ...init, credentials: "include", headers };
+  };
+
+  let r;
+  try {
+    r = await requestConTimeout(url, await armarInit(token), timeoutMs);
+    if (r.status === 401 && retry401 && !esRutaAuth(path)) {
+      const res = await refreshAccess();
+      if (res.ok) r = await requestConTimeout(url, await armarInit(null), timeoutMs);
+      else if (res.definitivo) await doLogout();
+    }
   } catch (err) {
     if (err?.name === "AbortError") {
       const e = new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s). Revisa backend /api.`);
@@ -85,58 +109,95 @@ export async function authFetch(path, { params, token, timeoutMs = 45000, ...ini
       throw e;
     }
     throw err;
-  } finally {
-    clearTimeout(id);
   }
+
+  if (!r.ok) {
+    let detalle = `HTTP ${r.status}`;
+    try {
+      detalle = mensajeDeError(await r.clone().json(), detalle);
+    } catch {
+      try {
+        const txt = await r.clone().text();
+        if (txt) detalle = txt.slice(0, 200);
+      } catch {
+        /* conserva HTTP status */
+      }
+    }
+    const e = new Error(detalle);
+    e.status = r.status;
+    e.url = path;
+    throw e;
+  }
+
+  const ct = r.headers.get("content-type") || "";
+  if (ct.includes("application/json")) return r.json();
+  return r;
 }
 
-export function clearSession() {
-  localStorage.removeItem("access");
-  localStorage.removeItem("refresh");
-}
-
-export function doLogout(redirect = true) {
-  clearSession();
+/**
+ * Cierra sesión (borra cookies en el backend) y, por defecto, redirige a /login.
+ * @param {boolean} [redirect]
+ * @returns {Promise<void>}
+ */
+export async function doLogout(redirect = true) {
+  try {
+    await requestConTimeout(`${API_URL}/auth/logout/`, { method: "POST", credentials: "include" }, 10000);
+  } catch {
+    /* red caída: las cookies expiran solas; igual se redirige */
+  }
   if (redirect && !window.location.pathname.startsWith("/login")) window.location.href = "/login";
 }
 
 // Refresh single-flight: todas las llamadas 401 concurrentes comparten una promesa.
-// Devuelve { access, definitivo }:
-//   access     → token nuevo, o null
-//   definitivo → true  = el backend RECHAZÓ el refresh (400/401/403) → cerrar sesión
+// Devuelve { ok, definitivo }:
+//   ok         → true si el backend renovó las cookies
+//   definitivo → true = el backend RECHAZÓ el refresh (400/401/403) → cerrar sesión
 //                false = red/timeout/5xx → transitorio, NO destruir la sesión
-// Antes devolvía null en ambos casos y un parpadeo de red de 2s expulsaba al usuario.
 let _refreshPromise = null;
+/**
+ * Renueva las cookies de sesión (single-flight).
+ * @param {{timeoutMs?: number}} [opciones]
+ * @returns {Promise<import("./tipos.js").ResultadoRefresh>}
+ */
 export function refreshAccess({ timeoutMs = 15000 } = {}) {
   if (_refreshPromise) return _refreshPromise;
-  const refresh = localStorage.getItem("refresh");
-  if (!refresh) return Promise.resolve({ access: null, definitivo: true });
   _refreshPromise = (async () => {
-    const ctrl = new AbortController();
-    const id = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const r = await fetch(`${API_URL}/auth/token/refresh/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh }),
-        signal: ctrl.signal,
-      });
-      if (!r.ok) {
-        const rechazado = r.status === 400 || r.status === 401 || r.status === 403;
-        return { access: null, definitivo: rechazado };
-      }
-      const data = await r.json().catch(() => ({}));
-      if (!data.access) return { access: null, definitivo: false };
-      localStorage.setItem("access", data.access);
-      if (data.refresh) localStorage.setItem("refresh", data.refresh);
-      return { access: data.access, definitivo: false };
+      const r = await requestConTimeout(
+        `${API_URL}/auth/token/refresh/`,
+        { method: "POST", credentials: "include" },
+        timeoutMs,
+      );
+      if (r.ok) return { ok: true, definitivo: false };
+      return { ok: false, definitivo: [400, 401, 403].includes(r.status) };
     } catch {
       // AbortError (timeout) o TypeError (red caída): transitorio.
-      return { access: null, definitivo: false };
+      return { ok: false, definitivo: false };
     } finally {
-      clearTimeout(id);
       _refreshPromise = null;
     }
   })();
   return _refreshPromise;
+}
+
+/**
+ * Comprueba la sesión por cookie (GET /auth/me/) y la renueva si expiró.
+ * Sin efectos secundarios: no cierra sesión ni redirige (eso lo decide la ruta).
+ * @param {{timeoutMs?: number}} [opciones]
+ * @returns {Promise<import("./tipos.js").VerificacionSesion>}
+ */
+export async function verificarSesion({ timeoutMs = 15000 } = {}) {
+  try {
+    let r = await requestConTimeout(`${API_URL}/auth/me/`, { credentials: "include" }, timeoutMs);
+    if (r.status === 401) {
+      const res = await refreshAccess({ timeoutMs });
+      if (!res.ok) return { autenticado: false, definitivo: res.definitivo };
+      r = await requestConTimeout(`${API_URL}/auth/me/`, { credentials: "include" }, timeoutMs);
+    }
+    if (r.ok) return { autenticado: true, definitivo: false, usuario: await r.json() };
+    if (r.status === 401) return { autenticado: false, definitivo: true };
+    return { autenticado: false, definitivo: false }; // 5xx: transitorio
+  } catch {
+    return { autenticado: false, definitivo: false }; // red/timeout
+  }
 }

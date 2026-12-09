@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "../components/glass-card.css";
 import { motion } from "motion/react";
@@ -35,8 +35,16 @@ const stagger = { hidden: {}, show: { transition: { staggerChildren: 0.08, delay
 const fadeUp = { hidden: { opacity: 0, y: 16 }, show: { opacity: 1, y: 0, transition: { duration: 0.5, ease: [0.16, 1, 0.3, 1] } } };
 
 export default function Registro() {
-  // Lectura inicial perezosa: evita setState en effect solo para leer localStorage al montar
-  const [sesionGuardada] = useState(() => !!localStorage.getItem("access"));
+  // La sesión vive en cookies HttpOnly: solo el backend puede decir si existe.
+  const [sesionGuardada, setSesionGuardada] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    import("../lib/api.js")
+      .then(({ verificarSesion }) => verificarSesion())
+      .then((res) => { if (vivo && res.autenticado) setSesionGuardada(true); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, []);
   // P1-2: router SPA en vez de window.location.href (conserva Query cache, sin reload full)
   const nav = useNavigate();
 
@@ -69,8 +77,8 @@ export default function Registro() {
           <div className="glass-card rounded-[2.5rem] max-w-[440px] mx-auto lg:mx-0 lg:justify-self-end w-full p-8">
             <div className="size-10 rounded-2xl bg-emerald-600 grid place-items-center text-white"><CheckCircle size={20} weight="fill" /></div>
             <h2 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900 dark:text-white">Sesión guardada</h2>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">Borra el token si quieres registrar una empresa distinta.</p>
-            <button onClick={() => { localStorage.clear(); window.location.reload(); }} className="mt-6 w-full h-11 rounded-full border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800">Borrar sesión</button>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">Cierra la sesión si quieres registrar una empresa distinta.</p>
+            <button onClick={async () => { const { doLogout } = await import("../lib/api.js"); await doLogout(false); window.location.reload(); }} className="mt-6 w-full h-11 rounded-full border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800">Borrar sesión</button>
           </div>
         </div>
       </div>

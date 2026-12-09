@@ -12,31 +12,8 @@ const queryClient = new QueryClient({
   },
 });
 
-// P0: 401 global para /api con refresh antes de expulsar. Qué: intenta 1 refresh
-// (single-flight) y reintenta la petición original; solo si falla limpia y va a /login.
-const _fetch = window.fetch.bind(window);
-window.fetch = async (...args) => {
-  const r = await _fetch(...args);
-  try {
-    const url = String(args[0]?.url ?? args[0] ?? "");
-    const esAuth = url.includes("/api/auth/login/") || url.includes("/api/auth/register/") || url.includes("/api/auth/token/refresh/");
-    if (r.status === 401 && url.includes("/api/") && !esAuth) {
-      const { refreshAccess, doLogout } = await import("./lib/api.js");
-      const res = await refreshAccess();
-      if (res.access) {
-        const init = { ...(args[1] || {}) };
-        init.headers = { ...(init.headers || {}), Authorization: `Bearer ${res.access}` };
-        return _fetch(args[0], init);
-      }
-      // Solo cerrar sesión si el backend rechazó el refresh. Un fallo de red
-      // o un timeout devuelve la respuesta 401 original sin destruir la sesión.
-      if (res.definitivo) doLogout();
-    }
-  } catch {
-    /* noop: nunca romper el fetch */
-  }
-  return r;
-};
+// El manejo de 401 (refresh single-flight + reintento) vive en authFetch
+// (lib/api.js). Antes se parcheaba window.fetch aquí: frágil y global.
 createRoot(document.getElementById("root")).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

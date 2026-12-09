@@ -4,17 +4,10 @@ import L from "leaflet"
 import "leaflet/dist/leaflet.css"
 import "./MapaRF15.css"
 
-import { API_URL as API } from "../lib/api.js";
-async function fetchMapa(token) {
-  const r = await fetch(`${API}/optimized/mapa-directa/`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  })
-  if (!r.ok) {
-    const e = new Error("Error mapa");
-    e.status = r.status;
-    throw e;
-  }
-  return r.json()
+import { authFetch } from "../lib/api.js";
+/** @returns {Promise<import("../lib/tipos.js").MapaDirecta>} */
+async function fetchMapa() {
+  return authFetch("/optimized/mapa-directa/");
 }
 
 /* escala continua papel -> rojo oscuro (de tu HTML) */
@@ -85,7 +78,7 @@ function aplicarSeleccion(layers, selKey) {
   })
 }
 
-export default function MapaDirecta({ token, onSelectDepto, deptoActivo }) {
+export default function MapaDirecta({ onSelectDepto, deptoActivo }) {
   const mapElRef = useRef(null)
   const mapRef = useRef(null)
   const layersRef = useRef(null)
@@ -105,9 +98,9 @@ export default function MapaDirecta({ token, onSelectDepto, deptoActivo }) {
   }, [deptoActivo, clickSel])
 
   const { data, isLoading, isError } = useQuery({
-    // Misma key que DashboardModern (["mapa", modo]): comparte UNA petición, sin doble fetch.
-    queryKey: ["mapa", token ? "auth" : "anon"],
-    queryFn: () => fetchMapa(token),
+    // Misma key que DashboardModern (["mapa"]): comparte UNA petición, sin doble fetch.
+    queryKey: ["mapa"],
+    queryFn: () => fetchMapa(),
     enabled: true,
     staleTime: 1000 * 60 * 5,
   })

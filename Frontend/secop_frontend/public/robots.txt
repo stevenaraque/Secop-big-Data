@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+# El dashboard privado vive bajo /app y requiere sesión.
+Disallow: /app
+
+# Sitemap: agregar cuando el dominio público esté definido.
