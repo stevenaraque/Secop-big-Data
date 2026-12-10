@@ -92,10 +92,11 @@ class ServicioContratos:
             qs = self._filtrar_modalidad(qs, modalidad)
         return qs.aggregate(total=Count("id"), suma_valor=Sum("valor_contrato"), promedio_valor=Avg("valor_contrato"))
 
-    def resumen_naive(self, depto=None, anio=None, modalidad=None):
+    def resumen_naive(self, depto=None, anio=None, modalidad=None, limite=None):
         # Naive = trae FILAS y agrega en Python (sin COUNT/SUM en BD: esa es la demo).
         # Filtra con WHERE antes de materializar: con 470k globales, list(all())
         # tumbaría RAM aunque el filtro (Boyacá ~11k) sí cabe. El guard 413 vive en la vista.
+        # limite: demo con muestra cuando el total no cabe (el profiler extrapola).
         qs = self.modelo.objects.all()
         if depto:
             vals = self._variantes(depto)
@@ -107,7 +108,7 @@ class ServicioContratos:
             qs = qs.filter(fecha_firma__year=int(anio))
         if modalidad:
             qs = self._filtrar_modalidad(qs, modalidad)
-        contratos = list(qs)
+        contratos = list(qs[:limite] if limite else qs)
         total = len(contratos)
         suma = sum((c.valor_contrato or 0) for c in contratos)
         promedio = suma / total if total else 0

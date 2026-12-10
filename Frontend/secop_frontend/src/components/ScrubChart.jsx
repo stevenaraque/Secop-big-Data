@@ -167,7 +167,7 @@ export default function ScrubChart({ data, titulo }) {
         onPointerUp={soltar}
         onPointerCancel={soltar}
         className="mt-2 h-[168px] cursor-ew-resize touch-pan-y select-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 rounded-xl"
-        style={dark ? { filter: "drop-shadow(0 0 14px rgba(16,185,129,0.35))", touchAction: "pan-y" } : { touchAction: "pan-y" }}
+        style={{ touchAction: "pan-y" }}
       >
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="w-full h-full block">
           <defs>

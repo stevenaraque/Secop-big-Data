@@ -31,6 +31,10 @@ function Barra({ label, ms, color, total }) {
 // Profiler Dual 4 barras: BD | Python | TTFB | Render + toggle Usuario/Ingeniería
 // Design: Telemetry Tactico (mono, scanlines sutiles, 1 acento emerald <80%, DENSITY 8)
 // Stack: recharts + motion + mono numbers
+// Muestra acotada cuando el total no cabe: mide lo mismo (traer filas + agregar en
+// Python) sobre 10k y se extrapola. Sin esto el naive nunca se ve y el profiler no demuestra nada.
+const MUESTRA = 10000;
+
 export default function ProfilerDual({ depto }) {
   const [modo, setModo] = useState("usuario"); // usuario | ingenieria
   const [opt, setOpt] = useState(null);
@@ -55,10 +59,10 @@ export default function ProfilerDual({ depto }) {
      * @param {(v: number) => void} setTtfb
      * @returns {Promise<import("../lib/tipos.js").PerfilResumen|null>}
      */
-    async function medir(url, setData, setTtfb) {
+    async function medir(url, setData, setTtfb, extraParams) {
       const t0 = performance.now();
       // authFetch centraliza JWT/timeout/errores; el TTFB ahora incluye el parseo del JSON (50KB).
-      const j = await authFetch(url, { params: depto ? { depto } : undefined });
+      const j = await authFetch(url, { params: { ...(depto ? { depto } : {}), ...extraParams } });
       const t1 = performance.now();
       const ttfb = Math.round(t1 - t0);
       if (!vivo) return null;
@@ -76,9 +80,10 @@ export default function ProfilerDual({ depto }) {
         const optJson = await medir("/optimized/resumen/", setOpt, setTtfbOpt);
         if (!vivo) return;
         if ((optJson?.total ?? 0) > 20000) {
-          setNaive(null);
+          // No se omite: se mide una muestra acotada y se extrapola (la tesis con números).
           setNaiveBloqueado(true);
           setError(null);
+          await medir("/naive/resumen/", setNaive, setTtfbNaive, { muestra: MUESTRA });
         } else {
           setNaiveBloqueado(false);
           await medir("/naive/resumen/", setNaive, setTtfbNaive);
@@ -98,7 +103,7 @@ export default function ProfilerDual({ depto }) {
   // P0: error visible en vez de NaN. 413 = naive apagado por tamaño (diseño backend).
   // P1: naiveBloqueado = lo omitimos en el front (ni se pide) — mensaje pedagógico, sin request fallido.
   const errorMsg =
-    naiveBloqueado
+    naiveBloqueado && !naive
       ? `Naive omitido por diseño: ${Number(opt?.total ?? 0).toLocaleString("es-CO")} registros > 20k. Traerlos (SELECT *) tumbaría el navegador; el optimizado agrega en BD.`
       : error?.status === 413 && error?.url?.includes("naive")
         ? "Naive deshabilitado con >20k registros (anti-OOM). El optimizado sigue midiendo."
@@ -113,7 +118,13 @@ export default function ProfilerDual({ depto }) {
 
   const totalOpt = Math.round(optBd + optPy + ttfbOpt + renderMs);
   const totalNaive = Math.round(naiveBd + naivePy + ttfbNaive + renderMs);
-  const factor = totalNaive && totalOpt ? (totalNaive / totalOpt).toFixed(1) : "—";
+  // Con muestra, el naive medido no es comparable 1:1: se extrapola al total filtrado.
+  const muestra = naive?.muestra ?? null;
+  const totalFiltrado = naive?.total_filtrado ?? opt?.total ?? 0;
+  const escala = muestra && totalFiltrado ? totalFiltrado / muestra : 1;
+  const naiveExtrapolado = Math.round(totalNaive * escala);
+  const baseNaive = muestra ? naiveExtrapolado : totalNaive;
+  const factor = baseNaive && totalOpt ? (baseNaive / totalOpt).toFixed(1) : "—";
 
   return (
     <section
@@ -200,10 +211,13 @@ export default function ProfilerDual({ depto }) {
             </div>
             <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50/60 dark:bg-red-950/30 p-4">
               <div className="flex items-baseline justify-between">
-                <p className="text-xs font-semibold text-red-700 dark:text-red-300">Naive</p>
+                <p className="text-xs font-semibold text-red-700 dark:text-red-300">
+                  Naive
+                  {muestra ? <span className="ml-1.5 rounded-full border border-red-300 px-1.5 py-0.5 font-mono text-[10px] font-normal dark:border-red-800">muestra {muestra.toLocaleString("es-CO")}</span> : null}
+                </p>
                 <p className="font-mono text-lg tracking-tighter text-red-700 dark:text-red-300">{naiveBloqueado && !naive ? "—" : `${totalNaive} ms`}</p>
               </div>
-              <p className="text-[11px] text-red-700 dark:text-red-300/80 font-mono">SELECT * · 100MB</p>
+              <p className="text-[11px] text-red-700 dark:text-red-300/80 font-mono">SELECT * · {muestra ? `${muestra.toLocaleString("es-CO")} de ${totalFiltrado.toLocaleString("es-CO")} filas` : "100MB"}</p>
               {naiveBloqueado && !naive ? (
                 <p className="mt-3 text-xs leading-relaxed text-red-800 dark:text-red-200 border border-dashed border-red-300 dark:border-red-800 rounded-xl px-3 py-3">
                   🔒 Omitido por diseño con {Number(opt?.total ?? 0).toLocaleString("es-CO")} registros: traerlos colapsaría RAM/red. Esta es la tesis: agregados, no filas.
@@ -216,12 +230,17 @@ export default function ProfilerDual({ depto }) {
                   <Barra label="Render" ms={renderMs} color="bg-zinc-400" total={totalNaive} />
                 </div>
               )}
+              {muestra ? (
+                <p className="mt-2 text-[11px] font-mono text-red-700/80 dark:text-red-300/80">
+                  ≈ {naiveExtrapolado.toLocaleString("es-CO")} ms a {totalFiltrado.toLocaleString("es-CO")} filas · ×{escala.toFixed(1)} extrapolado
+                </p>
+              ) : null}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            {!naiveBloqueado && (
+            {baseNaive > 0 && (
               <span className="px-3 py-1.5 rounded-full bg-zinc-900 dark:bg-zinc-100 dark:bg-zinc-800 text-white dark:text-zinc-900 dark:text-zinc-100 font-mono">
-                {factor}× más rápido
+                {muestra ? "≈ " : ""}{factor}× más rápido{muestra ? " (extrapolado)" : ""}
               </span>
             )}
             <span className="text-zinc-600 dark:text-zinc-400">

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, memo, lazy, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, memo, lazy, Suspense } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { animate } from "animejs";
@@ -12,17 +12,19 @@ import Entidades from "./Entidades.jsx";
 // P2: leaflet (149KB) + force-graph (194KB) fuera del paint inicial. Qué: lazy + Suspense.
 const MapaDirecta = lazy(() => import("./MapaDirecta.jsx"));
 const Grafo = lazy(() => import("./Grafo.jsx"));
-// recharts (~400KB) solo pinta el top de contratistas: se carga al llegar ahí.
-const TopContratistasChart = lazy(() => import("../components/TopContratistasChart.jsx"));
+// Lote 2: donut + heatmap traen su propio chunk (y recharts) al hacer scroll.
+const GraficasResumen = lazy(() => import("../components/GraficasResumen.jsx"));
 import ProfilerDual from "./ProfilerDual.jsx";
 import DataTableSECOP from "./DataTableSECOP.jsx";
 import StatusMark from "../components/StatusMark.jsx";
 import Enlace from "../components/Enlace.jsx";
-import DashboardSidebar from "../components/DashboardSidebar.jsx";
+import DashboardSidebar, { DASHBOARD_NAV_GROUPS } from "../components/DashboardSidebar.jsx";
+import CommandPalette from "../components/CommandPalette.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import LazySection from "../components/LazySection.jsx";
 import ErrorBoundary from "../components/ErrorBoundary.jsx";
-import ScrubChart from "../components/ScrubChart.jsx";
+import LineaViva from "../components/LineaViva.jsx";
+import TopContratistas from "../components/TopContratistas.jsx";
 import { dineroCorto, dineroExacto } from "../lib/formato.js";
 import { ArrowRight, DownloadSimple as Download, X, Database, CurrencyCircleDollar, TrendUp, MapPin, ChartBar, BellRinging, Lightning, MagnifyingGlass } from "@phosphor-icons/react";
 import "../components/glass-card.css";
@@ -35,6 +37,8 @@ import { authFetch, doLogout } from "../lib/api.js";
 const SECCIONES = ["resumen", "profiler", "mapa", "top", "contratos", "banderas", "predominio", "entidades", "grafo", "umbrales", "actualizacion", "exportar"];
 const seccionValida = (s) => (SECCIONES.includes(s) ? s : null);
 const anclaDe = (s) => (s === "exportar" ? "contratos" : s);
+// Iniciales para el avatar del sidebar (ej. "steven.araque" → "SA").
+const iniciales = (nombre) => String(nombre || "?").trim().split(/[\s._-]+/).filter(Boolean).map((p) => p[0]).slice(0, 2).join("").toUpperCase() || "?";
 
 /** @returns {Promise<import("../lib/tipos.js").ResumenContratos>} */
 async function fetchResumen(d) {
@@ -49,8 +53,8 @@ async function fetchMapa() {
   return authFetch("/optimized/mapa-directa/");
 }
 /** @returns {Promise<import("../lib/tipos.js").Paginado<import("../lib/tipos.js").Contrato>>} */
-async function fetchContratos({ depto }) {
-  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}) } });
+async function fetchContratos({ depto, contratista }) {
+  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}), ...(contratista ? { contratista } : {}) } });
 }
 
 // CTA radar estándar: la misma píldora en header, hero y sección CTA.
@@ -132,11 +136,14 @@ async function fetchSerie(depto) {
 }
 
 export default function DashboardModern() {
+  const nav = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [depto, setDepto] = useState(() => searchParams.get("depto") ?? "Boyacá");
   const [exportando, setExportando] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [paletaAbierta, setPaletaAbierta] = useState(false);
+  const [contratistaFiltro, setContratistaFiltro] = useState(null);
   const [activeSection, setActiveSection] = useState(() => seccionValida(searchParams.get("seccion")) ?? "resumen");
   // Secciones que ya entraron en pantalla: habilita sus queries (la tabla de
   // contratos no se pide al abrir si nunca se ha hecho scroll hasta ella).
@@ -145,15 +152,16 @@ export default function DashboardModern() {
   const heroRef = useRef(null);
 
   // La sesión vive en cookies HttpOnly: JS no puede leerla sin preguntar.
-  // Una consulta ligera (sin intentar refresh) decide el header y el gate del ETL.
-  const [autenticado, setAutenticado] = useState(false);
+  // Una consulta ligera (sin intentar refresh) decide el header, el sidebar y el gate del ETL.
+  const [sesion, setSesion] = useState(null);
   useEffect(() => {
     let vivo = true;
-    authFetch("/auth/me/", { retry401: false })
-      .then(() => vivo && setAutenticado(true))
+    authFetch("/auth/sesion/", { retry401: false })
+      .then((d) => vivo && setSesion(d?.autenticado ? d : null))
       .catch(() => {});
     return () => { vivo = false; };
   }, []);
+  const autenticado = !!sesion;
 
   // Cambiar territorio también queda en la URL: una vista compartida conserva depto + sección.
   const cambiarDepto = (d) => {
@@ -188,8 +196,50 @@ export default function DashboardModern() {
     return () => anim?.pause?.();
   }, [reduce]);
 
+  // Cmd/Ctrl+K abre la paleta de comandos desde cualquier punto del dashboard.
+  useEffect(() => {
+    const alTeclear = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletaAbierta((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", alTeclear);
+    return () => window.removeEventListener("keydown", alTeclear);
+  }, []);
+
   async function handleLogout() {
     await doLogout();
+    setSesion(null);
+  }
+
+  // Compartido por el botón de la tabla y la paleta: mismo aviso, mismos errores.
+  async function exportarCSV() {
+    if (exportando) return;
+    setExportando(true);
+    const aviso = toast.loading(`Exportando CSV ${depto || "nacional"}…`);
+    try {
+      const r = await authFetch("/exportar/", { params: depto ? { depto } : undefined, timeoutMs: 120000 });
+      const b = await r.blob();
+      const u = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = u;
+      a.download = `contratos${depto ? "-" + depto : ""}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(u);
+      toast.success("CSV descargado", { id: aviso });
+    } catch (e) {
+      const msg = e?.status === 429
+        ? "Límite de descargas: espera 1 minuto y reintenta."
+        : e?.status === 401
+          ? "Sesión vencida. Vuelve a entrar o descarga sin login."
+          : e?.message || "No se pudo exportar. Reintenta.";
+      toast.error(msg, { id: aviso });
+    } finally {
+      setExportando(false);
+    }
   }
 
   // Público: cookies HttpOnly identifican al usuario si hay sesión; authFetch
@@ -201,15 +251,38 @@ export default function DashboardModern() {
   // P1: conteo nacional real desde el mapa (siempre nacional). Sin hardcodear "6M".
   const totalNacional = (mapaData?.mapa || []).reduce((a, t) => a + (Number(t.total) || 0), 0);
   const totalCorto = totalNacional ? `${(totalNacional / 1e6).toLocaleString("es-CO", { maximumFractionDigits: 1 })}M` : null;
-  const { data: contratosPag, isLoading: cargandoTabla, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto], queryFn: () => fetchContratos({ depto }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData, enabled: seccionesVistas.has("contratos") });
+  // Error 5: una sola fuente de verdad. Hero y KPIs hablan de lo mismo:
+  // depto seleccionado si hay filtro, nacional si no. Topbar/footer siguen en nacional.
+  const totalHero = depto ? (resumen?.total ?? null) : totalNacional;
+  const totalHeroTexto = totalHero
+    ? totalHero >= 1e6
+      ? `${(totalHero / 1e6).toLocaleString("es-CO", { maximumFractionDigits: 1 })} millones de`
+      : totalHero.toLocaleString("es-CO")
+    : null;
+  const { data: contratosPag, isLoading: cargandoTabla, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto, contratistaFiltro], queryFn: () => fetchContratos({ depto, contratista: contratistaFiltro }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData, enabled: seccionesVistas.has("contratos") || !!contratistaFiltro });
   const rows = contratosPag?.results ?? [];
 
-  // Serie mensual para el scrub: una sola serie manda (valor, cambio, %)
+  // Serie mensual para el scrub: una sola serie manda (valor, cambio, %).
   const { data: serieData } = useQuery({ queryKey: ["serie", depto], queryFn: () => fetchSerie(depto), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
-  const serieMensual = (serieData?.serie ?? []).map((s) => ({
-    label: String(s.mes ?? "").slice(0, 7),
-    valor: Number(s.suma ?? 0),
-  }));
+  // Defensa front: el backend ya recorta el mes incompleto; esto cubre datos
+  // viejos en caché de react-query o respuestas de un backend anterior.
+  const serieMensual = useMemo(() => {
+    const hoy = new Date();
+    const serie = (serieData?.serie ?? [])
+      .map((s) => ({ label: String(s.mes ?? "").slice(0, 7), valor: Number(s.suma ?? 0) }))
+      .filter((s) => s.label && new Date(`${s.label}-01`) <= hoy);
+    // Sanity: solo el último mes. Si es reciente y trae <25% de la mediana
+    // de los anteriores, está incompleto (el SECOP publica con lag).
+    if (serie.length > 3) {
+      const ultimo = serie.at(-1);
+      const [anio, mes] = ultimo.label.split("-").map(Number);
+      const mesesDeAntiguedad = (hoy.getFullYear() - anio) * 12 + (hoy.getMonth() + 1 - mes);
+      const previos = serie.slice(0, -1).map((s) => s.valor).sort((a, b) => a - b);
+      const mediana = previos[Math.floor(previos.length / 2)];
+      if (mesesDeAntiguedad <= 3 && mediana > 0 && ultimo.valor < mediana * 0.25) serie.pop();
+    }
+    return serie;
+  }, [serieData]);
   // Tendencia real del último tramo de la serie (el backend no expone deltas precalculados).
   const valoresSerie = serieMensual.map((s) => s.valor);
   const ultimoValor = valoresSerie.at(-1);
@@ -259,6 +332,29 @@ export default function DashboardModern() {
     setMobileSidebarOpen(false);
   };
 
+  // Ítems de la paleta: las mismas secciones del sidebar, territorios y acciones.
+  const itemsPaleta = [
+    ...DASHBOARD_NAV_GROUPS.flatMap((g) =>
+      g.items.map((it) => ({
+        id: `seccion-${it.key}`,
+        label: it.label,
+        grupo: g.title,
+        detalle: "Sección",
+        onSelect: () => handleSidebarNavigate(it),
+      }))
+    ),
+    { id: "depto-todos", label: "Todos · Nacional", grupo: "Departamento", onSelect: () => cambiarDepto("") },
+    ...territorios.map((t) => ({
+      id: `depto-${t.departamento}`,
+      label: t.departamento,
+      grupo: "Departamento",
+      detalle: `${Number(t.total).toLocaleString("es-CO")} contratos`,
+      onSelect: () => cambiarDepto(t.departamento),
+    })),
+    { id: "accion-exportar", label: "Exportar CSV del territorio", grupo: "Acciones", onSelect: exportarCSV },
+    { id: "accion-oportunidades", label: "Mis oportunidades", grupo: "Acciones", onSelect: () => nav("/app") },
+  ];
+
   return (
     <div className="relative isolate min-h-[100dvh] text-zinc-900 dark:text-white antialiased selection:bg-emerald-500/30 transition-colors duration-300" style={{ fontFamily: "Geist, system-ui, sans-serif" }}>
       <div className="flex min-h-[100dvh]">
@@ -269,6 +365,7 @@ export default function DashboardModern() {
           onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
           mobileOpen={mobileSidebarOpen}
           onCloseMobile={() => setMobileSidebarOpen(false)}
+          footer={sesion ? { avatar: iniciales(sesion.nombre_usuario), name: sesion.nombre_usuario, role: "Mi cuenta" } : null}
         />
         <div className="flex-1 min-w-0 flex flex-col">
       {/* Fondo + Toaster viven en App (layout persistente) */}
@@ -279,7 +376,7 @@ export default function DashboardModern() {
           <button
             type="button"
             onClick={() => setMobileSidebarOpen(true)}
-            className="md:hidden w-9 h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-700 grid place-items-center text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            className="lg:hidden w-9 h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-700 grid place-items-center text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
             aria-label="Abrir menú"
           >
             <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></svg>
@@ -297,10 +394,19 @@ export default function DashboardModern() {
             ) : (
               <Enlace to="/login" className="text-xs px-3 py-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1">Iniciar sesión</Enlace>
             )}
+            <button
+              type="button"
+              onClick={() => setPaletaAbierta(true)}
+              aria-label="Abrir búsqueda rápida (Ctrl K)"
+              className="hidden sm:inline-flex items-center gap-2 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs text-zinc-500 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/30"
+            >
+              <MagnifyingGlass size={14} aria-hidden="true" /> Buscar
+              <kbd className="rounded border border-zinc-200 dark:border-zinc-700 px-1.5 py-0.5 text-[10px] font-mono">Ctrl K</kbd>
+            </button>
             <label htmlFor="filtro-territorio" className="sr-only">Filtrar por territorio</label>
             <select id="filtro-territorio" value={depto} onChange={(e) => cambiarDepto(e.target.value)} className="h-9 max-w-[170px] sm:max-w-[240px] truncate rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/30">
               <option value="">Todos · Nacional</option>
-              {territorios.map((t) => <option key={t.departamento} value={t.departamento}>{t.departamento} · {t.total}</option>)}
+              {territorios.map((t) => <option key={t.departamento} value={t.departamento}>{t.departamento} · {Number(t.total).toLocaleString("es-CO")} contratos</option>)}
             </select>
             {autenticado ? (
               <button aria-label="Cerrar sesión" onClick={handleLogout} className="h-9 w-9 shrink-0 rounded-full border border-zinc-200 dark:border-zinc-700 grid place-items-center text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"><X size={16} aria-hidden="true" /></button>
@@ -311,15 +417,15 @@ export default function DashboardModern() {
       </header>
 
       <main id="contenido" className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8 w-full min-w-0" role="main" tabIndex={-1}>
-        <section id="resumen" ref={heroRef} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 min-w-0 scroll-mt-24">
-          <div className="lg:col-span-8 rounded-[24px] sm:rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 sm:p-8 md:p-10 overflow-hidden relative min-w-0">
-            <motion.div aria-hidden="true" className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-emerald-500/20 to-sky-500/20 rounded-full blur-3xl pointer-events-none" whileInView={reduce ? undefined : { scale: [1, 1.1, 1], opacity: [0.7, 1, 0.7] }} viewport={{ amount: 0.2 }} transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }} />
+        <section id="resumen" ref={heroRef} className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 min-w-0 scroll-mt-24">
+          <div className="xl:col-span-7 rounded-[24px] sm:rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 sm:p-8 md:p-10 overflow-hidden relative min-w-0">
+            <div aria-hidden="true" className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-emerald-500/20 to-sky-500/20 rounded-full blur-3xl pointer-events-none" />
             <p className="text-[11px] uppercase tracking-[0.14em] text-zinc-500 dark:text-zinc-400 font-medium flex items-center gap-2">
               <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-              Observatorio público • {depto || "Nacional"}
+              Observatorio público • {depto ? `Filtrando: ${depto}` : "Vista nacional"}
             </p>
             <h1 className="text-[2rem] leading-[1.05] sm:text-4xl md:text-5xl font-bold tracking-tighter sm:leading-[0.95] mt-3 text-balance break-words" style={{ letterSpacing: "-0.04em" }}>
-              {totalCorto ? `${totalCorto.replace("M", "")} millones de` : "Millones de"}{" "}
+              {totalHeroTexto ?? "Millones de"}{" "}
               <span className="bg-gradient-to-r from-emerald-600 to-sky-600 bg-clip-text text-transparent">contratos</span>{" "}
               sin congelar tu navegador.
             </h1>
@@ -336,7 +442,7 @@ export default function DashboardModern() {
               <span className="px-3 py-1.5 rounded-full glass-card text-xs text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5"><ChartBar size={13} aria-hidden="true" /> {totalCorto ? `${totalCorto} filas` : "… filas"}</span>
             </div>
           </div>
-          <div className="lg:col-span-4 rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 relative overflow-hidden">
+          <div className="xl:col-span-5 rounded-[32px] glass-card text-zinc-900 dark:text-zinc-100 p-6 relative overflow-hidden">
             <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/10 via-transparent to-sky-500/10" />
             <div aria-hidden="true" className="absolute left-1/2 top-[58%] -translate-x-1/2 -translate-y-1/2 w-[280px] h-[170px] bg-emerald-500/15 blur-[70px] rounded-full pointer-events-none" />
             <div className="flex items-center justify-between relative">
@@ -347,7 +453,7 @@ export default function DashboardModern() {
               <span className="text-[11px] font-mono px-2 py-1 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-600 dark:bg-white/5 dark:border-white/10 dark:text-white/70">Mensual</span>
             </div>
             <div className="mt-3 relative">
-              <ScrubChart data={serieMensual} titulo={`serie ${depto || "nacional"}`} />
+              <LineaViva data={serieMensual} titulo={`serie ${depto || "nacional"}`} />
             </div>
             <p className="text-xs text-zinc-500 dark:text-white/60 mt-2 relative flex items-center gap-2">
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 font-mono text-[10px]">SCRUB</span>
@@ -358,9 +464,21 @@ export default function DashboardModern() {
 
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* P1: sin resumen no se pinta 0 — "—" distingue error de cero real. */}
-          <KPICard label="Total contratos" value={resumen ? Number(resumen.total ?? 0).toLocaleString("es-CO") : "—"} sub="Contratos en la selección" delay={0} icon={Database} loading={cargandoResumen && !resumen} />
+          <KPICard label="Total contratos" value={resumen ? Number(resumen.total ?? 0).toLocaleString("es-CO") : "—"} sub={`Contratos · ${depto || "Nacional"}`} delay={0} icon={Database} loading={cargandoResumen && !resumen} />
           <KPICard label="Total dinero" value={resumen ? dineroCorto(resumen.suma_valor) : "—"} title={resumen ? dineroExacto(resumen.suma_valor) : undefined} sub="Valor total contratado" delay={80} icon={CurrencyCircleDollar} loading={cargandoResumen && !resumen} spark={valoresSerie.slice(-12)} delta={deltaSerie} />
           <KPICard label="Valor promedio" value={resumen ? dineroCorto(resumen.promedio_valor) : "—"} title={resumen ? dineroExacto(resumen.promedio_valor) : undefined} sub="Promedio por contrato" delay={160} icon={TrendUp} loading={cargandoResumen && !resumen} />
+        </section>
+
+        {/* Lote 2: donut de modalidad + heatmap de actividad (endpoints cacheados 1h).
+            LazySection: las 2 queries salen solo al acercarse a esta sección. */}
+        <section className="min-w-0">
+          <LazySection minHeight={340} label="Cargando modalidad y actividad">
+            <ErrorBoundary nombre="Modalidad y actividad">
+              <Suspense fallback={<div className="h-[340px] animate-pulse rounded-[24px] bg-zinc-100 dark:bg-zinc-800" aria-label="Cargando gráficas" />}>
+                <GraficasResumen depto={depto} />
+              </Suspense>
+            </ErrorBoundary>
+          </LazySection>
         </section>
 
         {/* Profiler diferido: mide al acercarse (2 queries pesadas menos al abrir) */}
@@ -381,15 +499,13 @@ export default function DashboardModern() {
             </div>
           </motion.div>
           <motion.div id="top" whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut", delay: 0.08 }} className="rounded-[24px] glass-card p-4 sm:p-6 min-w-0 scroll-mt-24">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2"><ChartBar size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> Top contratistas</h3>
-              <span className="text-[11px] px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-mono">GROUP BY en BD</span>
-            </div>
-            <div className="w-full min-w-0 overflow-hidden mt-2">
-              <Suspense fallback={<div className="h-[260px] animate-pulse rounded-xl bg-zinc-100 dark:bg-zinc-800" aria-label="Cargando gráfica" />}>
-                <TopContratistasChart datos={topData?.top || []} />
-              </Suspense>
-            </div>
+            <TopContratistas
+              data={topData}
+              onSeleccionar={(nombre) => {
+                setContratistaFiltro(nombre);
+                document.getElementById("contratos")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            />
           </motion.div>
         </section>
 
@@ -399,39 +515,24 @@ export default function DashboardModern() {
             <motion.button
               whileTap={{ scale: 0.97 }}
               disabled={exportando}
-              onClick={async () => {
-                if (exportando) return;
-                setExportando(true);
-                const aviso = toast.loading(`Exportando CSV ${depto || "nacional"}…`);
-                try {
-                  const r = await authFetch("/exportar/", { params: depto ? { depto } : undefined, timeoutMs: 120000 });
-                  const b = await r.blob();
-                  const u = URL.createObjectURL(b);
-                  const a = document.createElement("a");
-                  a.href = u;
-                  a.download = `contratos${depto ? "-" + depto : ""}.csv`;
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                  URL.revokeObjectURL(u);
-                  toast.success("CSV descargado", { id: aviso });
-                } catch (e) {
-                  const msg = e?.status === 429
-                    ? "Límite de descargas: espera 1 minuto y reintenta."
-                    : e?.status === 401
-                      ? "Sesión vencida. Vuelve a entrar o descarga sin login."
-                      : e?.message || "No se pudo exportar. Reintenta.";
-                  toast.error(msg, { id: aviso });
-                } finally {
-                  setExportando(false);
-                }
-              }}
+              onClick={exportarCSV}
               className="h-8 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-4 text-xs font-medium text-zinc-900 dark:text-white hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
             >
               <Download size={14} aria-hidden="true" /> {exportando ? "Exportando…" : "CSV"}
             </motion.button>
           </div>
-          {!seccionesVistas.has("contratos") ? (
+          {contratistaFiltro && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-zinc-500 dark:text-zinc-400">Filtrando por:</span>
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
+                <span className="truncate">{contratistaFiltro}</span>
+                <button type="button" onClick={() => setContratistaFiltro(null)} aria-label="Quitar filtro de contratista" className="shrink-0 rounded-full p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-800/60">
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+          )}
+          {!seccionesVistas.has("contratos") && !contratistaFiltro ? (
             <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Los contratos se cargan al llegar a esta sección…</p>
           ) : errorTabla ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-2xl px-4 py-3">
@@ -492,6 +593,9 @@ export default function DashboardModern() {
       </main>
         </div>
       </div>
+      {paletaAbierta && (
+        <CommandPalette abierto onCerrar={() => setPaletaAbierta(false)} items={itemsPaleta} />
+      )}
     </div>
   );
 }

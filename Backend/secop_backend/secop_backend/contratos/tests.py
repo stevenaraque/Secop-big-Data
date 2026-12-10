@@ -1,6 +1,8 @@
 import pytest
+from datetime import timedelta
 from decimal import Decimal
 from django.test import TestCase
+from django.utils import timezone
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from contratos.models import Contrato, Entidad, TrabajoCarga
@@ -116,6 +118,14 @@ class TestServicioContratos(TestCase):
         resumen = servicio.resumen_optimizado(depto="Boyacá", modalidad="Contratación directa")
         self.assertEqual(resumen["total"], 1)
         self.assertEqual(resumen["suma_valor"], Decimal("1000000.00"))
+
+    def test_lista_contratos_filtra_por_contratista(self):
+        # Drill-down del top de contratistas: /api/contratos/?contratista=<nombre>
+        from rest_framework.test import APIClient
+        r = APIClient().get("/api/contratos/", {"depto": "Boyacá", "contratista": "Contratista 1"})
+        self.assertEqual(r.status_code, 200)
+        nombres = {c["contratista_nombre"] for c in r.json()["results"]}
+        self.assertEqual(nombres, {"Contratista 1"})
 
 
 class TestETLCarga(TestCase):
@@ -288,3 +298,69 @@ class TestETLValorGrande(TestCase):
         contrato = Contrato.objects.filter(id_contrato="MOCK-BIG-001").first()
         self.assertIsNotNone(contrato)
         self.assertEqual(contrato.valor_contrato, Decimal("12345678901234567890"))
+
+
+class TestEndpointsPublicosGraficas(TestCase):
+    """Lote 2: /optimized/por-modalidad/ y /optimized/actividad-diaria/ (públicos, cacheados 1h)."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # el cache de 1h no debe filtrar datos entre tests
+        self.entidad = Entidad.objects.create(
+            nombre_entidad="Alcaldía Gráficas",
+            nit_entidad="900555",
+            departamento="Boyacá",
+            ciudad="Tunja",
+            sector="Test",
+        )
+        self.hoy = timezone.localdate()
+        filas = [
+            ("GRAF-0", "Licitación pública", 0),
+            ("GRAF-1", "Licitación pública", 1),
+            ("GRAF-2", "Contratación directa", 2),
+            ("GRAF-VIEJO", "Contratación directa", 30),
+        ]
+        for id_contrato, modalidad, hace_dias in filas:
+            Contrato.objects.create(
+                nombre_entidad=self.entidad.nombre_entidad,
+                nit_entidad=self.entidad.nit_entidad,
+                departamento=self.entidad.departamento,
+                ciudad=self.entidad.ciudad,
+                orden="1",
+                sector=self.entidad.sector,
+                id_contrato=id_contrato,
+                estado_contrato="Firmado",
+                codigo_categoria_principal="CAT1",
+                descripcion_del_proceso="Prueba gráficas",
+                valor_contrato=Decimal("1000000.00"),
+                fecha_firma=self.hoy - timedelta(days=hace_dias),
+                modalidad=modalidad,
+                contratista_nit=f"222{hace_dias}",
+                contratista_nombre=f"Contratista {hace_dias}",
+                entidad=self.entidad,
+            )
+
+    def test_por_modalidad_agrupa_y_filtra_depto(self):
+        from rest_framework.test import APIClient
+        r = APIClient().get("/api/optimized/por-modalidad/", {"depto": "Boyacá"})
+        self.assertEqual(r.status_code, 200)
+        cuerpo = r.json()
+        self.assertEqual(cuerpo["filtro"], "Boyacá")
+        por_modalidad = {d["modalidad"]: d["total"] for d in cuerpo["modalidades"]}
+        self.assertEqual(por_modalidad["Licitación pública"], 2)
+        self.assertEqual(por_modalidad["Contratación directa"], 2)
+
+    def test_actividad_diaria_filtra_ventana(self):
+        from rest_framework.test import APIClient
+        r = APIClient().get("/api/optimized/actividad-diaria/", {"dias": 7, "depto": "Boyacá"})
+        self.assertEqual(r.status_code, 200)
+        cuerpo = r.json()
+        self.assertEqual(cuerpo["dias"], 7)
+        fechas = {d["fecha"] for d in cuerpo["actividad"]}
+        self.assertIn(self.hoy.isoformat(), fechas)
+        self.assertNotIn((self.hoy - timedelta(days=30)).isoformat(), fechas)
+
+    def test_actividad_diaria_rechaza_dias_fuera_de_rango(self):
+        from rest_framework.test import APIClient
+        r = APIClient().get("/api/optimized/actividad-diaria/", {"dias": 5})
+        self.assertEqual(r.status_code, 400)

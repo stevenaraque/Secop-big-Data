@@ -1,6 +1,7 @@
 import csv
 import time
 import threading
+from datetime import date
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status, permissions
@@ -206,13 +207,21 @@ class VistaResumenNaive(APIView):
             anio=anio_raw,
             modalidad=request.query_params.get("modalidad"),
         ).get("total") or 0)
-        if total_filtrado > 20000:
-            return Response({"detalle": "Naive deshabilitado con >20k registros para evitar OOM. Usa /optimized/."}, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        # muestra: con >20k no se omite la demo, se mide una muestra y el profiler extrapola.
+        muestra_raw = request.query_params.get("muestra")
+        muestra = None
+        if muestra_raw not in (None, ""):
+            muestra, err = _parse_int_query_param(muestra_raw, None, 100, 20000, field_name="muestra")
+            if err:
+                return err
+        if total_filtrado > 20000 and not muestra:
+            return Response({"detalle": "Naive deshabilitado con >20k registros para evitar OOM. Usa /optimized/ o muestra=."}, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         t0 = time.perf_counter()
         datos = servicio_contratos.resumen_naive(
             depto=request.query_params.get("depto"),
             anio=anio_raw,
             modalidad=request.query_params.get("modalidad"),
+            limite=muestra,
         )
         t1 = time.perf_counter()
         # P0 profiler real: BD = traer filas + ORM (list(qs)), Python = agregación dict + payload. Sin multiplicadores fijos.
@@ -231,6 +240,8 @@ class VistaResumenNaive(APIView):
             "optimizado": False,
             "tiempo_bd_ms": round((t1 - t0) * 1000, 1),
             "tiempo_python_ms": round((t2 - t1) * 1000, 1),
+            "muestra": muestra,
+            "total_filtrado": total_filtrado,
             **payload
         })
 class VistaListarCargas(APIView):
@@ -293,6 +304,11 @@ class VistaListaContratos(ListAPIView):
         if depto:
             # RF-16: tolera tildes (Boyacá cuenta Boyaca+Boyacá) y se combina con los demás filtros
             qs = servicio_contratos._filtrar_depto(qs, depto)
+        contratista = self.request.query_params.get("contratista")
+        if contratista:
+            # Drill-down desde el top de contratistas: el nombre viene del agregado,
+            # es la MISMA columna → match exacto (usaba el índice: 0.00s vs 60s con iexact).
+            qs = qs.filter(contratista_nombre=contratista)
         if modalidad:
             qs = servicio_contratos._filtrar_modalidad(qs, modalidad)
         if fecha_desde:
@@ -329,6 +345,27 @@ class VistaDetalleContrato(APIView):
         })
 
 
+def _trim_mes_incompleto(serie):
+    """Quita el último mes si es reciente y trae <25% de la mediana: el SECOP publica con lag.
+
+    Qué: mismo criterio que el frontend, para que la serie no contradiga al resto del dashboard.
+    Por qué: un mes a medias (ej. 10k contratos vs ~150k) aplasta la gráfica y engaña.
+    """
+    if len(serie) <= 3:
+        return serie
+    valores = sorted(float(r.get("suma") or 0) for r in serie[:-1])
+    mediana = valores[len(valores) // 2]
+    ultimo = serie[-1]
+    mes = str(ultimo.get("mes") or "")[:7]
+    if not mes or mediana <= 0:
+        return serie
+    hoy = date.today()
+    antiguedad = (hoy.year - int(mes[:4])) * 12 + (hoy.month - int(mes[5:7]))
+    if antiguedad <= 3 and float(ultimo.get("suma") or 0) < mediana * 0.25:
+        return serie[:-1]
+    return serie
+
+
 class VistaSerieMensualOptimizado(APIView):
     permission_classes = [permissions.AllowAny]
     throttle_classes = []
@@ -339,13 +376,13 @@ class VistaSerieMensualOptimizado(APIView):
             # V3.4: serie global precalculada (140 filas, 5ms).
             datos = [{"mes": s.mes.isoformat()[:7], "total": s.total, "suma": float(s.suma or 0)}
                      for s in SerieMensual.objects.all()]
-            return Response({"filtro": "todos", "serie": datos})
+            return Response({"filtro": "todos", "serie": _trim_mes_incompleto(datos)})
         if SerieDepto.objects.exists():
             # V3.4: serie por depto precalculada (variantes con/sin tilde).
             vals = servicio_contratos._variantes(depto)
             datos = [{"mes": s.mes.isoformat()[:7], "total": s.total, "suma": float(s.suma or 0)}
                      for s in SerieDepto.objects.filter(departamento__in=vals).order_by("mes")]
-            return Response({"filtro": depto, "serie": datos})
+            return Response({"filtro": depto, "serie": _trim_mes_incompleto(datos)})
         qs = Contrato.objects.all()
         if depto:
             qs = servicio_contratos._filtrar_depto(qs, depto)
@@ -353,7 +390,7 @@ class VistaSerieMensualOptimizado(APIView):
                    .values("mes")
                    .annotate(total=Count("id"), suma=Sum("valor_contrato"))
                    .order_by("mes"))
-        return Response({"filtro": depto or "todos", "serie": list(datos)})
+        return Response({"filtro": depto or "todos", "serie": _trim_mes_incompleto(list(datos))})
 
 
 class VistaMapaDirectaOptimizado(APIView):

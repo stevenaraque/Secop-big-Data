@@ -103,6 +103,34 @@
  */
 
 /**
+ * Fila del donut de modalidad (/optimized/por-modalidad/).
+ * @typedef {Object} ModalidadContrato
+ * @property {string} modalidad
+ * @property {number} total
+ * @property {number|string} suma_valor
+ */
+
+/**
+ * @typedef {Object} PorModalidadResp
+ * @property {string} filtro
+ * @property {ModalidadContrato[]} modalidades
+ */
+
+/**
+ * Día del heatmap de actividad (/optimized/actividad-diaria/).
+ * @typedef {Object} ActividadDiaria
+ * @property {string} fecha ISO (YYYY-MM-DD)
+ * @property {number} total
+ */
+
+/**
+ * @typedef {Object} ActividadDiariaResp
+ * @property {string} filtro
+ * @property {number} dias
+ * @property {ActividadDiaria[]} actividad
+ */
+
+/**
  * Respuesta de /optimized/resumen/ y /naive/resumen/ (profiler).
  * @typedef {Object} PerfilResumen
  * @property {number} total

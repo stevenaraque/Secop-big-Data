@@ -1,3 +1,6 @@
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -89,6 +92,86 @@ body {
     color: #f4f4f5;
     background-color: #27272a;
   }
+  .theme {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+  }
+  :root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.696 0.17 162.48); /* emerald-500 */
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.97 0 0);
+    --secondary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.556 0 0);
+    --accent: oklch(0.696 0.17 162.48 / 0.1); /* emerald-500/10 */
+    --accent-foreground: oklch(0.596 0.145 163.225); /* emerald-600 */
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --ring: oklch(0.696 0.17 162.48); /* emerald-500 */
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --radius: 0.625rem;
+    --sidebar: oklch(0.985 0 0);
+    --sidebar-foreground: oklch(0.145 0 0);
+    --sidebar-primary: oklch(0.205 0 0);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.97 0 0);
+    --sidebar-accent-foreground: oklch(0.205 0 0);
+    --sidebar-border: oklch(0.922 0 0);
+    --sidebar-ring: oklch(0.708 0 0);
+  }
+  .dark {
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.696 0.17 162.48); /* emerald-500 */
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.765 0.177 163.223 / 0.15); /* emerald-400/15 */
+    --accent-foreground: oklch(0.845 0.143 164.978); /* emerald-300 */
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.765 0.177 163.223); /* emerald-400 */
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --sidebar: oklch(0.205 0 0);
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.556 0 0);
+  }
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
 }
 
 /* RNF-11: foco visible 2px emerald para navegación teclado — Qué: ring. Por qué: WCAG 2.4.7 */
@@ -119,4 +202,36 @@ input:focus-visible {
 }
 .skip-link:focus {
   left: 0;
+}
+
+/* LineaViva: entrada viva del hero + pulso del último mes.
+   pathLength=1 normaliza el trazo, así el dashoffset anima sin medir el path. */
+@keyframes linea-viva-dibujo {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes linea-viva-aparece {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes linea-viva-pulso {
+  0%, 100% { opacity: 0.35; stroke-width: 6; }
+  50% { opacity: 1; stroke-width: 14; }
+}
+.linea-viva-trazo {
+  stroke-dasharray: 1;
+  animation: linea-viva-dibujo 1.2s ease-out both;
+}
+.linea-viva-area {
+  animation: linea-viva-aparece 1.2s ease-out both;
+}
+.linea-viva-pulso {
+  animation: linea-viva-pulso 2.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .linea-viva-trazo,
+  .linea-viva-area,
+  .linea-viva-pulso {
+    animation: none;
+  }
 }

@@ -183,6 +183,18 @@ class TestAuthPorCookie(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data["correo"], "cookie@example.com")
 
+    def test_sesion_publica_sin_cookie_responde_200(self):
+        # El observatorio es público: 200 {autenticado:false} en vez del 401 de /me/.
+        r = APIClient().get("/api/auth/sesion/")
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.data["autenticado"])
+
+    def test_sesion_publica_con_cookie_identifica_usuario(self):
+        r = self.client.get("/api/auth/sesion/")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.data["autenticado"])
+        self.assertEqual(r.data["correo"], "cookie@example.com")
+
     def test_post_sin_csrf_header_es_rechazado(self):
         r = self.client.post("/api/radares/", {"palabras_clave": "x"}, format="json")
         self.assertEqual(r.status_code, 403)

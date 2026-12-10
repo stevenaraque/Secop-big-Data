@@ -92,7 +92,7 @@ export default function PageBackground({ opacityDark = 0.85, opacityLight = 0.8,
             grain
             grainIntensity={0.03}
             mouseInteraction={false}
-            dpr={1.25}
+            dpr={1}
           />
         </div>
       )}

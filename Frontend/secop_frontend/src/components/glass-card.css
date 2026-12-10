@@ -3,12 +3,13 @@
    Uso: className="glass-card rounded-[2.5rem] border border-white/30" */
 
 .glass-card {
-  /* 3 capas: specular radial arriba-izquierda + vidrio diagonal + blur de fondo. */
+  /* 3 capas: specular radial arriba-izquierda + vidrio diagonal.
+     Rendimiento: SIN backdrop-filter. Había 60+ tarjetas de vidrio sobre el fondo
+     WebGL animado; cada una obligaba al GPU a re-blurrear lo de atrás en cada frame.
+     El degradado semitransparente da el mismo look con coste de pintado normal. */
   background:
     radial-gradient(120% 90% at 8% 0%, rgba(255, 255, 255, 0.35), transparent 55%),
     linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.28) 60%);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.25);
   box-shadow:
     0 24px 60px -20px rgba(0, 0, 0, 0.25),

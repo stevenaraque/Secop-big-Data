@@ -201,6 +201,26 @@ class VistaMe(APIView):
         )
 
 
+class VistaSesion(APIView):
+    """Público: ¿hay sesión por cookie? 200 siempre.
+
+    Qué: el observatorio es público y solo quiere saber si mostrar "Mis oportunidades"
+    o "Iniciar sesión". Por qué: /auth/me/ responde 401 sin sesión y ensucia la consola
+    del navegador con un error esperado; este endpoint devuelve 200 {autenticado}.
+    """
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        usuario = request.user
+        if usuario and usuario.is_authenticated:
+            return Response(
+                {"autenticado": True, "id": usuario.id, "nombre_usuario": usuario.username, "correo": usuario.email},
+                status=status.HTTP_200_OK,
+            )
+        return Response({"autenticado": False}, status=status.HTTP_200_OK)
+
+
 class VistaCsrf(APIView):
     """Entrega el token CSRF para el doble envío (la cookie la pone el middleware)."""
 
