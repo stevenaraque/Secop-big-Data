@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo } from "react";
+import { useState, useRef, useMemo, useEffect } from "react";
 import "../components/glass-card.css";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -74,7 +74,7 @@ const columns = [
   }),
 ];
 
-export default function DataTableSECOP({ rows, isFetching, count, aprox = false }) {
+export default function DataTableSECOP({ rows, isFetching, count, aprox = false, hayMas = false, onCargarMas }) {
   const [sorting, setSorting] = useState([]);
   const parentRef = useRef(null);
 
@@ -100,6 +100,15 @@ export default function DataTableSECOP({ rows, isFetching, count, aprox = false 
     estimateSize: () => 44,
     overscan: 8,
   });
+
+  // Consulta viva: al acercarse al final pide la siguiente página (que ya se
+  // está buscando en segundo plano), así el scroll nunca se queda en blanco.
+  const items = virtualizer.getVirtualItems();
+  const ultimoIndex = items[items.length - 1]?.index ?? -1;
+  useEffect(() => {
+    if (!hayMas || ultimoIndex < 0) return;
+    if (ultimoIndex >= sortedRows.length - 5) onCargarMas?.();
+  }, [hayMas, ultimoIndex, sortedRows.length, onCargarMas]);
 
   // Sólida a propósito: blur sobre canvas animado = repaint por frame. Glass solo en header.
   return (
@@ -144,7 +153,7 @@ export default function DataTableSECOP({ rows, isFetching, count, aprox = false 
           className="h-[320px] sm:h-[360px] overflow-auto scrollbar-oculta bg-transparent focus-visible:ring-2 focus-visible:ring-emerald-600"
         >
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
-            {virtualizer.getVirtualItems().map((v) => {
+            {items.map((v) => {
               const row = sortedRows[v.index];
               return (
                 <div

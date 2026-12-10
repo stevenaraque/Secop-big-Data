@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, memo, lazy, Suspense } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, keepPreviousData } from "@tanstack/react-query";
 import { animate } from "animejs";
 import { motion } from "motion/react";
 import { toast } from "sonner";
@@ -53,9 +53,9 @@ async function fetchMapa() {
   return authFetch("/optimized/mapa-directa/");
 }
 /** @returns {Promise<import("../lib/tipos.js").Paginado<import("../lib/tipos.js").Contrato>>} */
-async function fetchContratos({ depto, contratista }) {
+async function fetchContratos({ depto, contratista, page = 1 }) {
   // conteo=0: filas primero; el total sale del ranking (ya lo conoce) para no pausar la tabla.
-  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}), ...(contratista ? { contratista, conteo: 0 } : {}) } });
+  return authFetch("/contratos/", { params: { page, page_size: 20, ...(depto ? { depto } : {}), ...(contratista ? { contratista, conteo: 0 } : {}) } });
 }
 
 // CTA radar estándar: la misma píldora en header, hero y sección CTA.
@@ -263,9 +263,18 @@ export default function DashboardModern() {
       ? `${(totalHero / 1e6).toLocaleString("es-CO", { maximumFractionDigits: 1 })} millones de`
       : totalHero.toLocaleString("es-CO")
     : null;
-  const { data: contratosPag, isLoading: cargandoTabla, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto, contratistaFiltro], queryFn: () => fetchContratos({ depto, contratista: contratistaFiltro }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData, enabled: seccionesVistas.has("contratos") || !!contratistaFiltro });
-  const totalContratos = contratosPag?.count ?? (contratistaFiltro ? contratistaTotal : null);
-  const rows = contratosPag?.results ?? [];
+  // Consulta viva: la página 1 aparece ya y las siguientes se buscan mientras la miras
+  // (el virtualizador pide más al acercarse al final). Cada página trae 20 filas.
+  const { data: contratosPag, isLoading: cargandoTabla, isFetching, isFetchingNextPage, isError: errorTabla, refetch: reintentarTabla, fetchNextPage, hasNextPage } = useInfiniteQuery({
+    queryKey: ["contratos", depto, contratistaFiltro],
+    queryFn: ({ pageParam }) => fetchContratos({ depto, contratista: contratistaFiltro, page: pageParam }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, pages) => ((lastPage?.results?.length ?? 0) >= 20 ? pages.length + 1 : undefined),
+    staleTime: 5 * 60 * 1000,
+    enabled: seccionesVistas.has("contratos") || !!contratistaFiltro,
+  });
+  const rows = useMemo(() => (contratosPag?.pages ?? []).flatMap((p) => p.results ?? []), [contratosPag]);
+  const totalContratos = contratosPag?.pages?.[0]?.count ?? (contratistaFiltro ? contratistaTotal : null);
 
   // Serie mensual para el scrub: una sola serie manda (valor, cambio, %).
   const { data: serieData } = useQuery({ queryKey: ["serie", depto], queryFn: () => fetchSerie(depto), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData });
@@ -540,7 +549,7 @@ export default function DashboardModern() {
           )}
           {!seccionesVistas.has("contratos") && !contratistaFiltro ? (
             <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Los contratos se cargan al llegar a esta sección…</p>
-          ) : errorTabla ? (
+          ) : errorTabla && rows.length === 0 ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-2xl px-4 py-3">
               <span>No se pudo cargar</span>
               <button onClick={() => reintentarTabla()} className="h-8 rounded-full border border-red-300 dark:border-red-800 px-4 text-xs font-medium">Reintentar</button>
@@ -553,7 +562,7 @@ export default function DashboardModern() {
             <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Sin contratos para este filtro — prueba con Todos · Nacional</p>
           ) : (
             <div className="min-w-0 overflow-hidden">
-            <DataTableSECOP rows={rows} isFetching={isFetching} count={totalContratos} aprox={!!contratistaFiltro} />
+            <DataTableSECOP rows={rows} isFetching={isFetching} count={totalContratos} aprox={!!contratistaFiltro} hayMas={!!hasNextPage} onCargarMas={() => { if (hasNextPage && !isFetchingNextPage) fetchNextPage(); }} />
             </div>
           )}
         </section>
