@@ -236,18 +236,36 @@ input:focus-visible {
   }
 }
 
-/* Scroll sin barra visible (el gesto, la rueda y las teclas siguen funcionando).
-   Se usa en la tabla virtualizada: dos barras grises debajo del DataTable. */
-.scrollbar-oculta {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+/* Scroll fino y del color de la app (la "aburrida": sin barras grises del sistema).
+   Se usa en la tabla virtualizada y combina con la barra vertical de la página. */
+.scrollbar-fina {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 185, 129, 0.35) transparent;
 }
-.scrollbar-oculta::-webkit-scrollbar {
-  display: none;
+.scrollbar-fina::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scrollbar-fina::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-fina::-webkit-scrollbar-thumb {
+  background: rgba(16, 185, 129, 0.35);
+  border-radius: 999px;
+}
+.scrollbar-fina::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 185, 129, 0.6);
+}
+.scrollbar-fina::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Barra vertical de la página: fina y del color de la app, no la gris del sistema. */
 html {
   scrollbar-width: thin;
   scrollbar-color: rgba(16, 185, 129, 0.35) transparent;
+}
+  ::view-transition-old(root), ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
 }

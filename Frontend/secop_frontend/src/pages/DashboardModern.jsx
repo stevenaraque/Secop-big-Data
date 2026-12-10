@@ -20,7 +20,7 @@ import StatusMark from "../components/StatusMark.jsx";
 import Enlace from "../components/Enlace.jsx";
 import DashboardSidebar, { DASHBOARD_NAV_GROUPS } from "../components/DashboardSidebar.jsx";
 import CommandPalette from "../components/CommandPalette.jsx";
-import ThemeToggle from "../components/ThemeToggle.jsx";
+import ThemeToggle from "../components/ThemeToggleAnimado.jsx";
 import LazySection from "../components/LazySection.jsx";
 import ErrorBoundary from "../components/ErrorBoundary.jsx";
 import LineaViva from "../components/LineaViva.jsx";
