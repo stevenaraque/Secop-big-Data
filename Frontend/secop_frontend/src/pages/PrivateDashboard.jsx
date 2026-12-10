@@ -398,7 +398,14 @@ export default function PrivateDashboard({ usuario }) {
                             <StatusMark status={r.activo ? "running" : "pending"} size={16} />
                             {r.palabras_clave}
                           </p>
-                          <p className="text-[11px] text-zinc-600 dark:text-zinc-400 font-mono truncate">{r.departamento_objetivo} · {r.rango_cuantia_min ?? "—"} - {r.rango_cuantia_max ?? "—"}</p>
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-400 font-mono truncate">
+                            {[
+                              r.departamento_objetivo || "Todos",
+                              r.rango_cuantia_min != null || r.rango_cuantia_max != null
+                                ? `$${Number(r.rango_cuantia_min ?? 0).toLocaleString("es-CO")} - $${Number(r.rango_cuantia_max ?? 0).toLocaleString("es-CO")}`
+                                : "Cualquier cuantía",
+                            ].join(" · ")}
+                          </p>
                           {r.filtros_extras && Object.keys(r.filtros_extras).length > 0 && (
                             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate">{JSON.stringify(r.filtros_extras)}</p>
                           )}
