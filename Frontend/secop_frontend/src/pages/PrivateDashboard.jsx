@@ -25,6 +25,8 @@ async function fetchOpos(estado, page) {
   });
 }
 
+// 429 = throttle del backend (20/min en radar): mensaje claro en vez del detalle técnico en inglés.
+const mensajeError = (e) => (e?.status === 429 ? "Demasiadas solicitudes seguidas: espera unos segundos y reintenta." : e?.message || "Algo falló.");
 const FORM_VACIO = { departamento_objetivo: "Boyaca", palabras_clave: "", rango_cuantia_min: "", rango_cuantia_max: "", ciudad: "", modalidad: "", filtros_extras: "" };
 
 // P0: sub del usuario para las queryKeys. Sin esto la cuenta B ve radares/bandeja de A 5min (caché compartida).
@@ -161,7 +163,7 @@ export default function PrivateDashboard({ usuario }) {
   const pagRadaresOk = Math.min(pagRadares, totalPagRadares - 1);
   const radaresPag = radares.slice(pagRadaresOk * PAGE_RADARES, pagRadaresOk * PAGE_RADARES + PAGE_RADARES);
 
-  const { data: oposData, isLoading: cargandoOpos, isError: errorOpos, refetch: reintentarOpos } = useQuery({
+  const { data: oposData, isLoading: cargandoOpos, isError: errorOpos, error: errorOposDetalle, refetch: reintentarOpos } = useQuery({
     queryKey: ["oportunidades", sub, filtroEstado, pagOpos],
     queryFn: () => fetchOpos(filtroEstado, pagOpos),
     // P1: conserva bandeja al cambiar filtro estado.
@@ -217,7 +219,7 @@ export default function PrivateDashboard({ usuario }) {
       setForm(FORM_VACIO);
       toast.success("Radar creado — los matches llegan con el próximo ETL.");
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(mensajeError(e)),
   });
 
   const guardarEdicion = useMutation({
@@ -228,7 +230,7 @@ export default function PrivateDashboard({ usuario }) {
       setForm(FORM_VACIO);
       toast.success("Radar actualizado.");
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(mensajeError(e)),
   });
 
   const alternarActivo = useMutation({
@@ -237,7 +239,7 @@ export default function PrivateDashboard({ usuario }) {
       qc.invalidateQueries({ queryKey: ["radares"] });
       toast.success(v.activo ? "Radar activado." : "Radar pausado.");
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(mensajeError(e)),
   });
 
   const borrarRadar = useMutation({
@@ -251,7 +253,7 @@ export default function PrivateDashboard({ usuario }) {
     },
     onError: (e) => {
       setConfirmBorrar(null);
-      toast.error(e.message);
+      toast.error(mensajeError(e));
     },
   });
 
@@ -261,7 +263,7 @@ export default function PrivateDashboard({ usuario }) {
       qc.invalidateQueries({ queryKey: ["oportunidades"] });
       toast.success(v.estado === "Postulado" ? "Marcada como postulada." : "Guardada en tu bandeja.");
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(mensajeError(e)),
   });
 
   function handleCrear(e) {
@@ -473,7 +475,7 @@ export default function PrivateDashboard({ usuario }) {
             )}
             {errorOpos && !oportunidades.length && (
               <div className="mt-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-4">
-                <p className="text-sm text-red-700 dark:text-red-300">No se pudo cargar tu bandeja.</p>
+                <p className="text-sm text-red-700 dark:text-red-300">{errorOposDetalle?.status === 429 ? "Demasiadas solicitudes seguidas: espera unos segundos y reintenta." : "No se pudo cargar tu bandeja."}</p>
                 <button onClick={() => reintentarOpos()} className="mt-2 h-8 px-3 rounded-full bg-red-600 text-white text-xs hover:bg-red-700">Reintentar</button>
               </div>
             )}
