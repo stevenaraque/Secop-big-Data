@@ -117,7 +117,7 @@ export default function DataTableSECOP({ rows, isFetching, count }) {
         {isFetching && " · actualizando..."}
       </p>
 
-      <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
+      <div className="mt-4 overflow-x-auto scrollbar-oculta rounded-xl border border-zinc-200 dark:border-zinc-700">
         <div className="min-w-[910px]">
         <div className="grid grid-cols-[180px_200px_120px_160px_140px_110px] gap-0 bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-700 text-[11px] uppercase tracking-[0.14em] text-zinc-600 dark:text-zinc-400 font-medium">
           {table.getHeaderGroups()[0].headers.map((header) => (
@@ -141,7 +141,7 @@ export default function DataTableSECOP({ rows, isFetching, count }) {
           role="region"
           aria-label="Tabla de contratos"
           tabIndex={0}
-          className="h-[320px] sm:h-[360px] overflow-auto bg-transparent focus-visible:ring-2 focus-visible:ring-emerald-600"
+          className="h-[320px] sm:h-[360px] overflow-auto scrollbar-oculta bg-transparent focus-visible:ring-2 focus-visible:ring-emerald-600"
         >
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
             {virtualizer.getVirtualItems().map((v) => {

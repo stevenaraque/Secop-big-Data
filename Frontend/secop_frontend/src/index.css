@@ -235,3 +235,19 @@ input:focus-visible {
     animation: none;
   }
 }
+
+/* Scroll sin barra visible (el gesto, la rueda y las teclas siguen funcionando).
+   Se usa en la tabla virtualizada: dos barras grises debajo del DataTable. */
+.scrollbar-oculta {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-oculta::-webkit-scrollbar {
+  display: none;
+}
+
+/* Barra vertical de la página: fina y del color de la app, no la gris del sistema. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 185, 129, 0.35) transparent;
+}
