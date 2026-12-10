@@ -74,7 +74,7 @@ const columns = [
   }),
 ];
 
-export default function DataTableSECOP({ rows, isFetching, count }) {
+export default function DataTableSECOP({ rows, isFetching, count, aprox = false }) {
   const [sorting, setSorting] = useState([]);
   const parentRef = useRef(null);
 
@@ -109,7 +109,7 @@ export default function DataTableSECOP({ rows, isFetching, count }) {
           Contratos · DataTable masivo
         </h2>
         <span className="text-[11px] px-2 py-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-mono">
-          {count ?? rows.length} totales
+          {count != null ? `${aprox ? "≈ " : ""}${Number(count).toLocaleString("es-CO")} totales` : "contando total…"}
         </span>
       </div>
       <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 tabular-nums">

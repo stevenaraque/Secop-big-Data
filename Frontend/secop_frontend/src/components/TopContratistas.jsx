@@ -39,13 +39,8 @@ export default function TopContratistas({ data, onSeleccionar }) {
           const pct = total ? (valor / total) * 100 : 0;
           const ancho = max ? (valor / max) * 100 : 0;
           const nombre = String(it.contratista_nombre || "—");
-          // Un bucket gigante (ej. "No Definido": 8.2M filas) tarda ~60s en filtrar:
-          // el índice por nombre obliga a revisar millones de filas con el depto.
-          // Se muestra igual, pero sin drill-down.
-          const filas = Number(it.total_contratos || 0);
-          const filtrable = filas <= 50000;
           return (
-            <button key={`${nombre}-${i}`} type="button" onClick={filtrable ? () => onSeleccionar?.(nombre) : undefined} disabled={!filtrable} title={filtrable ? nombre : `${nombre}: ${filas.toLocaleString("es-CO")} contratos, demasiado amplio para filtrar`} className={`group w-full text-left ${filtrable ? "" : "cursor-not-allowed opacity-70"}`}>
+            <button key={`${nombre}-${i}`} type="button" onClick={() => onSeleccionar?.(nombre, Number(it.total_contratos || 0))} title={nombre} className="group w-full text-left">
               <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="truncate font-medium text-zinc-900 dark:text-white">{nombre}</span>
                 <span className="shrink-0 font-mono text-xs text-zinc-500 dark:text-zinc-400">{dineroCorto(valor)}</span>
@@ -59,9 +54,7 @@ export default function TopContratistas({ data, onSeleccionar }) {
                   className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-colors group-hover:from-emerald-400 group-hover:to-sky-400"
                 />
               </div>
-              <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
-                {pct.toFixed(1)}% del top 5{filtrable ? "" : " · no filtrable"}
-              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-zinc-400">{pct.toFixed(1)}% del top 5</div>
             </button>
           );
         })}

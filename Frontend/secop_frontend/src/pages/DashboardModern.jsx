@@ -54,7 +54,8 @@ async function fetchMapa() {
 }
 /** @returns {Promise<import("../lib/tipos.js").Paginado<import("../lib/tipos.js").Contrato>>} */
 async function fetchContratos({ depto, contratista }) {
-  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}), ...(contratista ? { contratista } : {}) } });
+  // conteo=0: filas primero; el total sale del ranking (ya lo conoce) para no pausar la tabla.
+  return authFetch("/contratos/", { params: { page: 1, page_size: 20, ...(depto ? { depto } : {}), ...(contratista ? { contratista, conteo: 0 } : {}) } });
 }
 
 // CTA radar estándar: la misma píldora en header, hero y sección CTA.
@@ -144,6 +145,9 @@ export default function DashboardModern() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [paletaAbierta, setPaletaAbierta] = useState(false);
   const [contratistaFiltro, setContratistaFiltro] = useState(null);
+  // Total que trae el ranking al hacer clic: el COUNT real con buckets gigantes tarda
+  // minutos, así que se muestra "≈" con este valor y la tabla nunca se pausa.
+  const [contratistaTotal, setContratistaTotal] = useState(null);
   const [activeSection, setActiveSection] = useState(() => seccionValida(searchParams.get("seccion")) ?? "resumen");
   // Secciones que ya entraron en pantalla: habilita sus queries (la tabla de
   // contratos no se pide al abrir si nunca se ha hecho scroll hasta ella).
@@ -260,6 +264,7 @@ export default function DashboardModern() {
       : totalHero.toLocaleString("es-CO")
     : null;
   const { data: contratosPag, isLoading: cargandoTabla, isFetching, isError: errorTabla, refetch: reintentarTabla } = useQuery({ queryKey: ["contratos", depto, contratistaFiltro], queryFn: () => fetchContratos({ depto, contratista: contratistaFiltro }), staleTime: 5 * 60 * 1000, placeholderData: keepPreviousData, enabled: seccionesVistas.has("contratos") || !!contratistaFiltro });
+  const totalContratos = contratosPag?.count ?? (contratistaFiltro ? contratistaTotal : null);
   const rows = contratosPag?.results ?? [];
 
   // Serie mensual para el scrub: una sola serie manda (valor, cambio, %).
@@ -501,8 +506,9 @@ export default function DashboardModern() {
           <motion.div id="top" whileInView={{ opacity: 1, y: 0 }} initial={{ opacity: 0, y: 16 }} viewport={{ once: true, margin: "-60px" }} transition={{ duration: 0.5, ease: "easeOut", delay: 0.08 }} className="rounded-[24px] glass-card p-4 sm:p-6 min-w-0 scroll-mt-24">
             <TopContratistas
               data={topData}
-              onSeleccionar={(nombre) => {
+              onSeleccionar={(nombre, total) => {
                 setContratistaFiltro(nombre);
+                setContratistaTotal(total ?? null);
                 document.getElementById("contratos")?.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
             />
@@ -526,7 +532,7 @@ export default function DashboardModern() {
               <span className="text-zinc-500 dark:text-zinc-400">Filtrando por:</span>
               <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
                 <span className="truncate">{contratistaFiltro}</span>
-                <button type="button" onClick={() => setContratistaFiltro(null)} aria-label="Quitar filtro de contratista" className="shrink-0 rounded-full p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-800/60">
+                <button type="button" onClick={() => { setContratistaFiltro(null); setContratistaTotal(null); }} aria-label="Quitar filtro de contratista" className="shrink-0 rounded-full p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-800/60">
                   <X size={12} aria-hidden="true" />
                 </button>
               </span>
@@ -547,7 +553,7 @@ export default function DashboardModern() {
             <p className="text-sm text-zinc-500 dark:text-zinc-400 glass-card rounded-2xl p-8 text-center flex items-center justify-center gap-2"><MagnifyingGlass size={16} aria-hidden="true" /> Sin contratos para este filtro — prueba con Todos · Nacional</p>
           ) : (
             <div className="min-w-0 overflow-hidden">
-            <DataTableSECOP rows={rows} isFetching={isFetching} count={contratosPag?.count} />
+            <DataTableSECOP rows={rows} isFetching={isFetching} count={totalContratos} aprox={!!contratistaFiltro} />
             </div>
           )}
         </section>

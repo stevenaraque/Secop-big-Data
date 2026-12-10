@@ -290,6 +290,27 @@ class PaginacionContratos(PageNumberPagination):
     page_size_query_param = "page_size"
     max_page_size = 100
 
+    def paginate_queryset(self, queryset, request, view=None):
+        # conteo=0: devuelve las filas ya y deja el COUNT para una consulta aparte.
+        # Por qué: con filtros amplios (ej. contratista "No Definido") el COUNT tarda
+        # ~59s y pausaba toda la tabla; la página sola tarda 0.33s.
+        if request.query_params.get("conteo") == "0":
+            self.request = request
+            self._sin_conteo = True
+            try:
+                pagina = int(request.query_params.get(self.page_query_param, 1))
+            except (TypeError, ValueError):
+                pagina = 1
+            tam = self.get_page_size(request)
+            inicio = max(0, pagina - 1) * tam
+            return list(queryset[inicio:inicio + tam])
+        return super().paginate_queryset(queryset, request, view)
+
+    def get_paginated_response(self, data):
+        if getattr(self, "_sin_conteo", False):
+            return Response({"count": None, "next": None, "previous": None, "results": data})
+        return super().get_paginated_response(data)
+
 class VistaListaContratos(ListAPIView):
     serializer_class = ContratoSerializer
     permission_classes = [permissions.AllowAny]
