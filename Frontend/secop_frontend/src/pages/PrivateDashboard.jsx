@@ -107,7 +107,7 @@ function ModalContrato({ op, onCerrar }) {
   return (
     <div className="fixed inset-0 z-50 grid place-items-center p-4" role="dialog" aria-modal="true" aria-label={`Contrato ${c.id_contrato || op.id}`}>
       <button type="button" aria-label="Cerrar detalle" onClick={onCerrar} className="absolute inset-0 bg-black/50 dark:bg-black/70 cursor-default" />
-      <div className="relative w-full max-w-[560px] max-h-[85dvh] overflow-y-auto rounded-2xl glass-card p-5">
+      <div className="relative w-full max-w-[560px] max-h-[85dvh] overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-sm font-semibold font-mono truncate">{c.id_contrato || `#${op.id}`}</p>
