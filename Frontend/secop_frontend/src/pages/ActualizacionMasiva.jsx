@@ -113,11 +113,11 @@ export default function ActualizacionMasiva({ autenticado }) {
     setTrabajo(null);
     const lim = Number(limite) || 50;
     const off = Number(offset) || 0;
-    // Público 500k: SODA $limit max 50000 por request. Si piden >50000 o =500k, se pagina en 50k chunks.
-    // Backend actualizar-periodica no tiene cap 1000 (solo iniciar-carga), pero validamos 1..50000 por chunk.
-    if (lim < 1 || lim > 500000) {
+    // El backend capa cada trabajo a 1000 filas (/cargar/actualizar-periodica/: 400 si limit > 1000).
+    // Si piden más, se pagina en bloques de 1000.
+    if (lim < 1 || lim > 100000) {
       setFase("error");
-      setMensaje("Limite debe estar entre 1 y 500000 (500k = 10×50k paginado).");
+      setMensaje("Limite debe estar entre 1 y 100000 (se pagina en bloques de 1000).");
       return;
     }
     if (off < 0) {
@@ -127,13 +127,13 @@ export default function ActualizacionMasiva({ autenticado }) {
     }
     setFase("lanzando");
     try {
-      // Si piden 500k (o >50000), pagina en bloques de 50k con offset incremental y espera cada trabajo
-      if (lim > 50000) {
-        const chunks = Math.ceil(lim / 50000);
+      // Si piden más de 1000 (cap del backend), pagina en bloques de 1000 con offset incremental y espera cada trabajo
+      if (lim > 1000) {
+        const chunks = Math.ceil(lim / 1000);
         let totalNuevos = 0;
         for (let i = 0; i < chunks; i++) {
-          const chunkLim = Math.min(50000, lim - i * 50000);
-          const chunkOff = off + i * 50000;
+          const chunkLim = Math.min(1000, lim - i * 1000);
+          const chunkOff = off + i * 1000;
           setMensaje(`Cargando bloque ${i + 1}/${chunks} (limit ${chunkLim} offset ${chunkOff})...`);
           let data;
           try {
@@ -191,20 +191,20 @@ export default function ActualizacionMasiva({ autenticado }) {
     }
   }
 
-  async function handleCargar500k() {
-    // Carga 500k en 10 bloques de 50k con offset incremental, sin depender del state limite (evita async setState)
-    if (!autenticado) { setFase("error"); setMensaje("Necesitas login para cargar 500k."); return; }
+  async function handleCargar10k() {
+    // Carga 10k en 10 bloques de 1000 (cap real del backend), sin depender del state limite (evita async setState)
+    if (!autenticado) { setFase("error"); setMensaje("Necesitas login para cargar datos."); return; }
     cancelRef.current = false;
     setFase("lanzando");
-    setMensaje("Iniciando 500k (10×50k) desde offset 10000 — ~3 min, no cierres la pestaña...");
+    setMensaje("Iniciando 10k (10×1000) desde offset 10000 — no cierres la pestaña...");
     const totalBloques = 10;
     const baseOffset = 10000;
     let totalNuevos = 0;
     let reintentos409 = 0;
     try {
       for (let i = 0; i < totalBloques; i++) {
-        const chunkLim = 50000;
-        const chunkOff = baseOffset + i * 50000;
+        const chunkLim = 1000;
+        const chunkOff = baseOffset + i * 1000;
         setMensaje(`Bloque ${i + 1}/${totalBloques} limit ${chunkLim} offset ${chunkOff} — cargando...`);
         let data;
         try {
@@ -234,7 +234,7 @@ export default function ActualizacionMasiva({ autenticado }) {
         totalNuevos += j.nuevos_registros ?? 0;
       }
       setFase("done");
-      setMensaje(`500k completado en ${totalBloques} bloques. Total nuevos ${totalNuevos}. Refresca dashboard.`);
+      setMensaje(`10k completado en ${totalBloques} bloques. Total nuevos ${totalNuevos}. Refresca dashboard.`);
       setTrabajo((prev) => ({ ...prev, nuevos: totalNuevos }));
       cargarUltima();
     } catch (err) {
@@ -290,7 +290,7 @@ export default function ActualizacionMasiva({ autenticado }) {
             id="act-limite"
             type="number"
             min={1}
-            max={500000}
+            max={100000}
             value={limite}
             onChange={(e) => setLimite(e.target.value)}
             disabled={enCurso}
@@ -339,12 +339,12 @@ export default function ActualizacionMasiva({ autenticado }) {
         <div className="flex items-end">
           <button
             type="button"
-            onClick={handleCargar500k}
+            onClick={handleCargar10k}
             disabled={enCurso}
             className="w-full h-9 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 text-sm font-medium hover:bg-zinc-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 focus-visible:ring-offset-2"
-            title="10×50k = 500k desde offset 10000 (paginado SODA $limit 50k)"
+            title="10×1000 = 10k desde offset 10000 (cap real del backend)"
           >
-            Cargar 500k
+            Cargar 10k
           </button>
         </div>
       </form>
